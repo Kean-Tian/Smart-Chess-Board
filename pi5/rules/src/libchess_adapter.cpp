@@ -6,6 +6,7 @@
 #include <cstring>
 #include <new>
 #include <string>
+#include "fen_validation.h"
 
 // 真正的 libchess 棋盘藏在这里，C 文件只会看到一个指针。
 struct ScbRulesGame {
@@ -50,6 +51,21 @@ ScbRulesGame *scb_rules_create(void) {
         // 创建失败时不让异常跑进 C 代码，用空指针表示失败。
         return nullptr;
     }
+}
+
+ScbRulesGame *scb_rules_create_fen(const char *fen, char *error, size_t capacity) {
+    if(error && capacity) error[0]='\0';
+    try {
+        auto normalized=checked_fen(fen);
+        ScbRulesGame *game=new ScbRulesGame;
+        game->position.set_fen(normalized);
+        return game;
+    } catch(const std::exception &exc) {
+        copy_text(exc.what(), error, capacity);
+    } catch(...) {
+        copy_text("Could not initialize custom position", error, capacity);
+    }
+    return nullptr;
 }
 
 void scb_rules_destroy(ScbRulesGame *game) {

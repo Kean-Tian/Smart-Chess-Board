@@ -158,3 +158,9 @@ This version reconstructs those supplied patches; the Pi was unreachable when co
 ## Integrated LED diagnostics (TIDR #40 / #41)
 
 **Board test** now opens **Sensor Test** and **LED Test**. Sensor Test retains its existing PCB mapping and live updates. LED Test offers Automatic RGB, independent Manual LEDs and externally measured Current Limit patterns, through the same connection. End active/paused games before entry. See [LED_DIAGNOSTICS.md](LED_DIAGNOSTICS.md) for build commands, touchscreen-only TA procedures, measurement limits, cleanup and scoped rollback. RGB values remain capped at 32/255; no firmware or database-schema changes are included.
+
+## Traditional and Custom starting positions
+
+**New game** now has **Traditional** (default) and **Custom Mode**, independently of the existing PvP / offline PvC / Coaching choices. Custom Mode includes a touchscreen piece editor, six-field FEN import, optional advanced parameters and **Preset Positions**. Select **Basic Knight Practice** to load White Ke1/Pe2/Ng1 and Black Ke8 automatically, then validate and continue through normal physical occupancy and piece-identity confirmation. These are real playable games saved/reviewed through the existing GameStore, not scripted demonstrations.
+
+See [CUSTOM_POSITIONS.md](CUSTOM_POSITIONS.md) for the complete touchscreen procedure, rules validation, adding presets, build/test results and scoped rollback. Rebuild with `sh pi5/ui/setup.sh` for this update: the new validated FEN API requires both the rules library and UI. Existing database schema/version and records are preserved.

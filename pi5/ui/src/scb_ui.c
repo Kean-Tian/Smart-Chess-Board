@@ -25,7 +25,9 @@ typedef enum {
     A_HISTORY_PAGE, A_REVIEW, A_REVIEW_STEP, A_GUIDANCE, A_SCAN, A_SQUARE, A_CONFIRM_COMPUTER, A_COACH, A_COACH_RETRY,
     A_RESET_FAULT, A_EXECUTE_COMPUTER, A_ROTATE_DIAGNOSTICS, A_QUIT,
     A_LED_OPEN, A_LED_START, A_LED_PAUSE, A_LED_RESUME, A_LED_STOP, A_LED_RESTART,
-    A_LED_COLOR, A_LED_SQUARE, A_LED_CLEAR, A_LED_PATTERN
+    A_LED_COLOR, A_LED_SQUARE, A_LED_CLEAR, A_LED_PATTERN,
+    A_POSITION_KIND, A_CUSTOM_PIECE, A_CUSTOM_SQUARE, A_CUSTOM_CLEAR, A_CUSTOM_STANDARD,
+    A_CUSTOM_TURN, A_CUSTOM_VALIDATE, A_PRESET_LOAD, A_FEN_APPLY, A_ADVANCED_APPLY, A_CUSTOM_CASTLE, A_CUSTOM_PAGE
 } Action;
 typedef struct {
     lv_obj_t *obj;
@@ -44,7 +46,7 @@ static bool quit_requested;
 static int64_t editing_id, deleting_id;
 static lv_obj_t *name_input, *form_error;
 static char database_path[4096];
-static const char *screen_names[] = {"home", "setup", "profiles", "history", "player-editor", "board-setup", "game", "review", "move-editor", "diagnostics", "instructions", "coaching", "board-test", "led-test", "led-auto", "led-manual", "led-current"};
+static const char *screen_names[] = {"home", "setup", "profiles", "history", "player-editor", "board-setup", "game", "review", "move-editor", "diagnostics", "instructions", "coaching", "board-test", "led-test", "led-auto", "led-manual", "led-current", "custom-editor", "position-presets", "fen-import", "position-advanced", "required-pieces"};
 static const char *mode_codes[] = {"pvp", "pvc", "coach"};
 static const char *mode_titles[] = {"Two players", "Vs computer", "With coaching"};
 static UiBridge bridge;
@@ -72,6 +74,23 @@ static uint32_t last_live_refresh;
 static bool end_dialog_open;
 static int led_color_choice, led_pending_screen = -1;
 static lv_obj_t *led_tiles[64], *led_summary, *led_message, *led_controls[8], *led_entry[3];
+static struct {
+    bool custom, valid, continue_after_validate, starting, displayed_known;
+    uint64_t displayed_mask;
+    unsigned revision;
+    int piece, preset_offset, required_offset;
+    char fen[201], import_fen[201], cells[64], side, rights[8], ep[4], half[16], full[16], message[256];
+    lv_obj_t *half_input, *full_input, *ep_input, *keyboard;
+    int castle_bits;
+} position;
+static void position_reset(void);
+static void position_action(Hit hit);
+static void position_reply(void);
+static void custom_editor(void);
+static void preset_positions(void);
+static void fen_import(void);
+static void position_advanced(void);
+static void required_pieces(void);
 static bool service_online(void);
 static bool state_flag(const char *path);
 static void refresh_live(void);
@@ -185,6 +204,9 @@ static void shell(const char *title, const char *subtitle) {
     if(current != UI_HOME) {
         /* 回放可能从不同页面进入，返回时使用记住的来源。 */
         UiScreen back = current == UI_PLAYER_EDITOR ? UI_PROFILES :
+            current == UI_CUSTOM_EDITOR ? UI_SETUP :
+            current == UI_POSITION_PRESETS || current == UI_FEN_IMPORT || current == UI_POSITION_ADVANCED ? UI_CUSTOM_EDITOR :
+            current == UI_REQUIRED_PIECES ? UI_BOARD_SETUP :
             current == UI_REVIEW ? (UiScreen)config.review_return : (current == UI_MOVE_EDITOR || current == UI_INSTRUCTIONS || current == UI_COACHING) ? UI_GAME :
             current == UI_BOARD_SETUP ? (config.reconnecting ? UI_GAME : UI_SETUP) :
             current == UI_DIAGNOSTICS || current == UI_LED_TEST ? UI_BOARD_TEST :
@@ -231,11 +253,14 @@ static void setup(void) {
         ScbPlayer *human = config.human ? &config.black : &config.white;
         if(!human->id && selected.id) *human = selected;
     }
-    shell("New game", "Choose players, a game mode and time control.");
-    text(root(), "GAME MODE", 32, 268, 656, 20, MUTED);
+    shell("New game", "Choose how to play and where to begin.");
+    text(root(), "STARTING POSITION", 32, 242, 656, 20, MUTED);
+    button(root(), "Traditional", 32, 280, 320, 56, !position.custom, "position-traditional", A_POSITION_KIND, 0, NULL);
+    button(root(), "Custom Mode", 368, 280, 320, 56, position.custom, "position-custom", A_POSITION_KIND, 1, "custom-editor");
+    text(root(), "GAME MODE", 32, 342, 656, 20, MUTED);
     const char *names[] = {"Two\nplayers", "Vs\ncomputer", "With\ncoaching"};
     for(int i = 0; i < 3; ++i)
-        button(root(), names[i], 32+i*224, 310, 208, 110, config.mode == i,
+        button(root(), names[i], 32+i*224, 376, 208, 76, config.mode == i,
                i == 0 ? "mode-pvp" : i == 1 ? "mode-computer" : "mode-coach", A_MODE, i, NULL);
     text(root(), "PLAYERS / TAP TO CHOOSE", 32, 460, 656, 20, MUTED);
     ScbPlayer *players[] = {&config.white, &config.black};
@@ -434,6 +459,7 @@ static void board_setup(void) {
           config.reconnecting ? "Reconnect and restore the last accepted position." :
           "Target layout / sensors detect presence, not piece type.");
     text(root(), mode_titles[config.mode], 32, 252, 656, 20, MUTED);
+    button(root(), "Pieces / differences", 368, 860, 320, 48, false, "required-pieces", A_NAV, UI_REQUIRED_PIECES, "required-pieces");
     /* 此处是开局连接，独立 Board test 页复用同一个后台连接。 */
     port_dropdown = lv_dropdown_create(root());
     lv_obj_set_pos(port_dropdown, 32, 300);
@@ -446,9 +472,9 @@ static void board_setup(void) {
     lv_obj_set_style_text_font(connection_button, font(24), 0);
     char fen[128];
     bool saved_position = config.reconnecting && ui_json_text(&bridge, bridge.state, "$.fen", fen, sizeof(fen));
-    draw_position(144, 390, 432, saved_position ? fen : "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR");
-    status_label = text(root(), "", 32, 866, 656, 24, MUTED);
-    lv_obj_set_height(status_label, 104);
+    draw_position(144, 390, 432, saved_position ? fen : position.custom ? position.fen : "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR");
+    status_label = text(root(), "", 32, 914, 656, 20, MUTED);
+    lv_obj_set_height(status_label, 60);
     lv_label_set_long_mode(status_label, LV_LABEL_LONG_DOT);
     if(config.reconnecting) {
         /* 对局断线时复用连接入口；不会创建新对局或重置当前棋局。 */
@@ -587,6 +613,7 @@ static void diagnostics(void) {
     lv_label_set_long_mode(status_label, LV_LABEL_LONG_DOT);
 }
 #include "led_test_ui.inc"
+#include "custom_position_ui.inc"
 
 static void coaching_page(void) {
     shell("AI coaching", "Optional online advice / each player decides independently.");
@@ -782,6 +809,17 @@ static void refresh_live(void) {
         if(!local_notice[0] && online && !error[0]) snprintf(message, sizeof(message), "%s / %s", board_connected ? "Board connected" : "Board not connected", active ? paused ? "Game paused" : "Game in progress" : "No active game");
         if(continue_button) disable(continue_button, !online || ui_json_int(&bridge, bridge.state, "$.game_id", 0) <= 0);
     }
+    if(current == UI_SETUP) for(unsigned i=0;i<hit_count;++i)
+        if(hits[i].action==A_POSITION_KIND) disable(hits[i].obj, active || paused || state_flag("$.led_diagnostics.owned"));
+    if(current == UI_REQUIRED_PIECES) {
+        char mask[20]; ui_json_text(&bridge,bridge.state,"$.board",mask,sizeof(mask));
+        if(position.displayed_known!=known || position.displayed_mask!=strtoull(mask,NULL,16)) required_pieces();
+    }
+    if(current == UI_POSITION_PRESETS && hit_count==4 && service_online()) {
+        char preset_id[80];
+        if(ui_json_text(&bridge,bridge.state,"$.position_presets[0].id",preset_id,sizeof(preset_id))) preset_positions();
+    }
+    if(current == UI_CUSTOM_EDITOR && position.message[0]) snprintf(message, sizeof(message), "%s", position.message);
     if(current == UI_BOARD_SETUP) {
         /* 新鲜占用匹配且人工确认后才启用 Start，后台还会再次检查。 */
         bool ready = state_flag("$.ready") && known;
@@ -1017,7 +1055,16 @@ static void click(lv_event_t *event) {
             else config.white = selected;
             config.pick_side = -1;
             scb_ui_show(UI_SETUP); break;
-        case A_PREPARE:
+        case A_POSITION_KIND: case A_CUSTOM_PIECE: case A_CUSTOM_SQUARE: case A_CUSTOM_CLEAR:
+        case A_CUSTOM_STANDARD: case A_CUSTOM_TURN: case A_CUSTOM_VALIDATE: case A_PRESET_LOAD:
+        case A_FEN_APPLY: case A_ADVANCED_APPLY: case A_CUSTOM_CASTLE: case A_CUSTOM_PAGE:
+            position_action(hit); break;
+        case A_PREPARE: {
+            if(position.custom && !position.valid) {
+                snprintf(local_notice, sizeof(local_notice), "Validate the custom position before board setup.");
+                label_value(status_label, local_notice);
+                break;
+            }
             if(config.mode == 2 && (config.coach[0] < 0 || config.coach[1] < 0)) {
                 snprintf(local_notice, sizeof(local_notice), "White and Black must each choose AI coaching ON or OFF.");
                 label_value(status_label, local_notice);
@@ -1031,13 +1078,16 @@ static void click(lv_event_t *event) {
             }
             config.verified = false;
             config.show_hint = config.mode == 2;
-            if(command("{\"cmd\":\"prepare\",\"mode\":\"%s\",\"white_id\":%" PRId64 ",\"black_id\":%" PRId64 ",\"human\":\"%s\",\"minutes\":%d,\"guidance\":%s,\"coach_white\":%s,\"coach_black\":%s}",
+            char quoted_fen[450];
+            if(!ui_json_quote(&bridge, position.fen, quoted_fen, sizeof(quoted_fen))) break;
+            if(command("{\"cmd\":\"prepare\",\"mode\":\"%s\",\"white_id\":%" PRId64 ",\"black_id\":%" PRId64 ",\"human\":\"%s\",\"minutes\":%d,\"guidance\":%s,\"coach_white\":%s,\"coach_black\":%s,\"starting_position\":\"%s\",\"fen\":%s}",
                 mode_codes[config.mode], config.white.id, config.black.id, config.human ? "b" : "w", config.minutes, config.mode == 0 && config.guidance ? "true" : "false",
-                config.coach[0] == 1 ? "true" : "false", config.coach[1] == 1 ? "true" : "false")) scb_ui_show(UI_BOARD_SETUP);
+                config.coach[0] == 1 ? "true" : "false", config.coach[1] == 1 ? "true" : "false", position.custom ? "custom" : "traditional", quoted_fen)) scb_ui_show(UI_BOARD_SETUP);
             break;
+        }
         case A_CHECK: config.verified = false; command("{\"cmd\":\"check\"}"); break;
         case A_VERIFIED: config.verified = !config.verified; refresh_live(); break;
-        case A_START: command("{\"cmd\":\"start\",\"verified\":%s}", config.verified ? "true" : "false"); break;
+        case A_START: position.starting = command("{\"cmd\":\"start\",\"verified\":%s}", config.verified ? "true" : "false"); break;
         case A_PAUSE: command(state_flag("$.paused") ? "{\"cmd\":\"resume\"}" : "{\"cmd\":\"pause\"}"); break;
         case A_END: end_dialog(); break;
         case A_CONFIRM_END: {
@@ -1171,6 +1221,11 @@ void scb_ui_show(UiScreen screen) {
         case UI_DIAGNOSTICS: diagnostics(); break;
         case UI_INSTRUCTIONS: instructions(); break;
         case UI_COACHING: coaching_page(); break;
+        case UI_CUSTOM_EDITOR: custom_editor(); break;
+        case UI_POSITION_PRESETS: preset_positions(); break;
+        case UI_FEN_IMPORT: fen_import(); break;
+        case UI_POSITION_ADVANCED: position_advanced(); break;
+        case UI_REQUIRED_PIECES: required_pieces(); break;
         case UI_BOARD_TEST: board_test_menu(); break;
         case UI_LED_TEST: led_test_menu(); break;
         case UI_LED_AUTO: case UI_LED_MANUAL: case UI_LED_CURRENT: led_test_page(); break;
@@ -1187,6 +1242,7 @@ void scb_ui_init(const char *path) {
     led_pending_screen = -1;
     editing_id = deleting_id = 0;
     memset(&config, 0, sizeof(config));
+    position_reset();
     config.minutes = 10;
     config.diagnostic_rotation = 3; /* Fixed final Pi Terminal view. */
     config.coach[0] = config.coach[1] = -1;
@@ -1213,15 +1269,20 @@ void scb_ui_preview_setup(int mode) {
     scb_ui_show(UI_SETUP);
 }
 void scb_ui_text_input(const char *value) {
-    if((current == UI_PLAYER_EDITOR || current == UI_MOVE_EDITOR) && name_input) lv_textarea_add_text(name_input, value);
+    if((current == UI_PLAYER_EDITOR || current == UI_MOVE_EDITOR || current == UI_FEN_IMPORT || current == UI_POSITION_ADVANCED) && name_input) lv_textarea_add_text(name_input, value);
 }
 void scb_ui_backspace(void) {
-    if((current == UI_PLAYER_EDITOR || current == UI_MOVE_EDITOR) && name_input) lv_textarea_delete_char(name_input);
+    if((current == UI_PLAYER_EDITOR || current == UI_MOVE_EDITOR || current == UI_FEN_IMPORT || current == UI_POSITION_ADVANCED) && name_input) lv_textarea_delete_char(name_input);
 }
-void scb_ui_submit(void) { save_player(); }
+void scb_ui_submit(void) {
+    if(current == UI_FEN_IMPORT) position_action((Hit){.action=A_FEN_APPLY});
+    else if(current == UI_POSITION_ADVANCED) position_action((Hit){.action=A_ADVANCED_APPLY});
+    else save_player();
+}
 void scb_ui_tick(void) {
     /* 主循环反复调用：收后台消息，按结果跳转并更新实时显示。 */
     last_changes = ui_bridge_poll(&bridge, lv_tick_get());
+    if(last_changes & SCB_BRIDGE_POSITION) position_reply();
     if(led_pending_screen >= 0) {
         char phase[32];
         ui_json_text(&bridge, bridge.state, "$.led_diagnostics.phase", phase, sizeof(phase));
@@ -1237,7 +1298,11 @@ void scb_ui_tick(void) {
         config.review_pending = false;
         scb_ui_show(UI_REVIEW);
     }
-    if(state_flag("$.active") && current == UI_BOARD_SETUP && !config.reconnecting) scb_ui_show(UI_GAME);
+    if(current == UI_BOARD_SETUP && !config.reconnecting && (state_flag("$.active") ||
+       (position.starting && ui_json_int(&bridge, bridge.state, "$.game_id", 0)>0))) {
+        position.starting=false;
+        scb_ui_show(UI_GAME);
+    }
     if(config.ending && service_online() && !state_flag("$.active")) {
         config.ending = false;
         config.history_offset = 0;
@@ -1500,5 +1565,55 @@ bool scb_ui_service_test(void) {
     if(current != UI_LED_TEST) return false;
     puts("PASS: native LED navigation, manual selection, auto controls, capped full load and acknowledged exit (emulated MCU only).");
     puts("PASS: native UI -> Unix socket -> real rules/SQLite -> emulated serial -> accepted move -> saved replay.");
+    return true;
+}
+
+/* Full native custom-position workflow, only launched with an explicit temporary
+ * database/socket and a PTY emulator by custom_position_ui_tests.py. */
+static bool press_action(Action action, int64_t value) {
+    for(unsigned i=0;i<hit_count;++i) if(hits[i].action==action && hits[i].value==value) {
+        lv_obj_send_event(hits[i].obj,LV_EVENT_CLICKED,NULL);
+        return true;
+    }
+    return false;
+}
+bool scb_ui_custom_service_test(void) {
+    if(!wait_json(bridge.state,"$.type","state") || position.custom || !press("new-game")) return false;
+    if(!press("position-custom") || current!=UI_CUSTOM_EDITOR || !press("custom-presets")) return false;
+    if(!press_action(A_PRESET_LOAD,1) || current!=UI_CUSTOM_EDITOR) return false;
+    const char *knight="4k3/8/8/8/8/8/4P3/4K1N1 w - - 0 1";
+    if(strcmp(position.fen,knight)) return false;
+    // Clear, place, replace, erase and restore through actual native widgets.
+    if(!press("custom-clear")) return false;
+    const int cells[]={60,52,62,4}, choices[]={0,5,4,6};
+    for(int i=0;i<4;++i)
+        if(!press_action(A_CUSTOM_PIECE,choices[i]) || !press_action(A_CUSTOM_SQUARE,cells[i])) return false;
+    if(strcmp(position.fen,knight)) return false;
+    if(!press_action(A_CUSTOM_PIECE,1) || !press_action(A_CUSTOM_SQUARE,62) || position.cells[62]!='Q') return false;
+    if(!press_action(A_CUSTOM_PIECE,12) || !press_action(A_CUSTOM_SQUARE,62) || position.cells[62]!='.') return false;
+    if(!press_action(A_CUSTOM_PIECE,4) || !press_action(A_CUSTOM_SQUARE,62) || strcmp(position.fen,knight)) return false;
+    if(!press("custom-black") || position.side!='b' || !press("custom-white")) return false;
+    if(!press("custom-advanced") || !press("advanced-apply") || strcmp(position.fen,knight)) return false;
+    if(!press("custom-fen")) return false;
+    lv_textarea_set_text(name_input,"invalid FEN");
+    if(!press("fen-apply") || !wait_json(bridge.position,"$.valid","0") || current!=UI_FEN_IMPORT || strcmp(position.fen,knight)) return false;
+    lv_textarea_set_text(name_input,knight);
+    if(!press("fen-apply") || !wait_json(bridge.position,"$.valid","1")) return false;
+    scb_ui_tick();
+    if(current!=UI_CUSTOM_EDITOR || !position.valid || !press("custom-continue")) return false;
+    // wait_json may find the previous valid reply; wait for the actual route.
+    uint32_t began=lv_tick_get();
+    while(current!=UI_SETUP && lv_tick_get()-began<3000) { scb_ui_tick(); struct timespec d={0,5000000}; nanosleep(&d,NULL); }
+    if(current!=UI_SETUP || !press("choose-white") || !press_action(A_SELECT,1) || !press("use-player")) return false;
+    if(!press("choose-black") || !press_action(A_SELECT,2) || !press("use-player") || !press("clock-five")) return false;
+    if(!press("prepare") || current!=UI_BOARD_SETUP || !wait_json(bridge.state,"$.starting_position","custom")) return false;
+    if(!press("required-pieces") || current!=UI_REQUIRED_PIECES || !press("pieces-next") || !press("back")) return false;
+    if(!press("connect-board") || !wait_json(bridge.state,"$.board_known","1") || !wait_json(bridge.state,"$.usb_busy","0")) return false;
+    if(!press("check-position") || !wait_json(bridge.state,"$.ready","1") || !press("verify-pieces") || !press("start-game")) return false;
+    if(!wait_json(bridge.state,"$.last_move","g1f3") || current!=UI_GAME) return false;
+    if(!press("end") || !press("confirm-end") || !wait_json(bridge.history,"$.total","1")) return false;
+    if(!press("review-game") || !wait_json(bridge.review,"$.fen",knight)) return false;
+    if(!press("next-move") || !wait_json(bridge.review,"$.move","g1f3")) return false;
+    puts("PASS: native Custom Mode preset/edit/FEN/advanced -> physical occupancy fixture -> real rules/SQLite -> saved custom replay (PTY only).");
     return true;
 }

@@ -218,17 +218,18 @@ static int run_window(bool fullscreen, bool input_test) {
 int main(int argc, char **argv) {
     const char *snapshots = NULL;
     const char *database = NULL;
-    bool smoke = false, fullscreen = false, input_test = false, service_test = false;
+    bool smoke = false, fullscreen = false, input_test = false, service_test = false, custom_service_test = false;
     for(int i = 1; i < argc; ++i) {
         if(!strcmp(argv[i], "--snapshots") && i + 1 < argc) snapshots = argv[++i];
         else if(!strcmp(argv[i], "--smoke-test")) smoke = true;
         else if(!strcmp(argv[i], "--input-test")) input_test = true;
         else if(!strcmp(argv[i], "--service-test")) service_test = true;
+        else if(!strcmp(argv[i], "--custom-service-test")) custom_service_test = true;
         else if(!strcmp(argv[i], "--database") && i + 1 < argc) database = argv[++i];
         else if(!strcmp(argv[i], "--fullscreen")) fullscreen = true;
         else { fprintf(stderr, "Usage: %s [--database PATH] [--fullscreen] [--snapshots DIR] [--smoke-test] [--input-test]\n", argv[0]); return 2; }
     }
-    if(service_test && (!database || !getenv("SCB_UI_SOCKET"))) {
+    if((service_test || custom_service_test) && (!database || !getenv("SCB_UI_SOCKET"))) {
         fputs("Service tests require an explicit temporary database and socket.\n", stderr); return 2;
     }
     char test_path[4096];
@@ -250,6 +251,7 @@ int main(int argc, char **argv) {
     scb_ui_init(database);
     if(smoke) return scb_ui_smoke_test() ? 0 : 1;
     if(service_test) return scb_ui_service_test() ? 0 : 1;
+    if(custom_service_test) return scb_ui_custom_service_test() ? 0 : 1;
     if(snapshots) {
         if(mkdir(snapshots, 0755) != 0 && errno != EEXIST) { perror(snapshots); return 1; }
         char path[2048]; snprintf(path, sizeof(path), "%s/hotspots.json", snapshots);

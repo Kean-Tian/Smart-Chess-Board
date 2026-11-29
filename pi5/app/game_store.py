@@ -51,15 +51,15 @@ class GameStore:
             raise ValueError("Choose a saved player")
         return dict(row)
 
-    def start(self, white, black, mode, minutes, fen, clocks):
+    def start(self, white, black, mode, minutes, fen, clocks, *, result="*", reason=""):
         # 正式开始才创建对局；保存双方当时的名字，返回新对局 ID。
         with self.db:
             cur = self.db.execute("""INSERT INTO games
                 (white_player_id,black_player_id,white_name,black_name,mode,minutes,
-                 initial_fen,current_fen,status,white_ms,black_ms)
-                VALUES(?,?,?,?,?,?,?,?, 'active',?,?)""",
+                 initial_fen,current_fen,status,white_ms,black_ms,result,reason,ended_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,CASE WHEN ?='*' THEN NULL ELSE CURRENT_TIMESTAMP END)""",
                 (white.get("id"), black.get("id"), white["name"], black["name"], mode,
-                 minutes, fen, fen, *clocks))
+                 minutes, fen, fen, "active" if result == "*" else "completed", *clocks, result, reason, result))
         return cur.lastrowid
 
     def move(self, game_id, ply, uci, fen, clocks, result="*", reason=""):

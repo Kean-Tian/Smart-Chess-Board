@@ -5,6 +5,7 @@ import time
 from board_game import Game, expected_occupancy, occupancy, fen_board
 from stockfish_engine import Stockfish
 from ui_coach import request_ui_coaching
+from position_presets import STANDARD_FEN
 
 START_OCCUPANCY = 0xFFFF00000000FFFF
 
@@ -15,6 +16,8 @@ class GameSession:
                  coach_request=request_ui_coaching):
         self.store, self.now = store, now
         self.game_factory, self.engine_factory = game_factory, engine_factory
+        self.initial_fen = STANDARD_FEN
+        self.starting_position = "traditional"
         self.game = None
         self.engine = None
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scb-engine")
@@ -94,9 +97,9 @@ class GameSession:
                 self.pause("Board disconnected. Reconnect and restore the current position.")
 
     def prepare(self, mode, white_id, black_id, human, minutes, guidance=None,
-                coach_white=None, coach_black=None):
+                coach_white=None, coach_black=None, *, starting_position="traditional", fen=None):
         # 检查设置和玩家，准备开局；这里只准备，不创建对局记录。
-        if self.active:
+        if self.active or self.paused:
             raise ValueError("End the current game before preparing another")
         if mode not in {"pvp", "pvc", "coach"} or human not in {"w", "b"} or minutes not in {0, 5, 10}:
             raise ValueError("Invalid game settings")
@@ -112,10 +115,16 @@ class GameSession:
             white, black = self.store.player(white_id), self.store.player(black_id)
             if white["id"] == black["id"]:
                 raise ValueError("Choose two different saved players")
-        game = self.game_factory()
+        if starting_position not in {"traditional", "custom"}:
+            raise ValueError("Choose Traditional or Custom starting position")
+        if starting_position == "custom" and not isinstance(fen, str):
+            raise ValueError("Custom Mode requires a complete FEN")
+        game = self.game_factory(fen=fen) if starting_position == "custom" else self.game_factory()
         if self.game:
             self.game.close()
         self.game = game
+        self.initial_fen, self.starting_position = game.fen(), starting_position
+        self.board_at = None  # A changed target requires a sensor report after preparation.
         if self.search:
             self.search.cancel()
             self.search = None
@@ -136,30 +145,34 @@ class GameSession:
         self.promotions = []
         self.restore = False
         self.result, self.reason = "*", ""
-        self.message = "Arrange the standard starting position, then check the board."
+        self.message = "Arrange the selected starting position, then check the board."
 
     def check(self):
-        # 开局检查要求新鲜整盘数据与标准初始占用一致。
+        # 开局检查要求新鲜整盘数据与所选初始局面的占用一致。
         if self.game is None or self.active:
             raise ValueError("Prepare a new game first")
         self.verified = False
-        self.ready = self.fresh() and self.mask == START_OCCUPANCY
+        self.ready = self.fresh() and self.mask == occupancy(fen_board(self.initial_fen))
         self.message = ("Occupancy matches. Confirm the piece types and colors before starting."
                         if self.ready else "Starting occupancy does not match, or board data is unavailable.")
         return self.ready
 
     def start(self, verified):
         # 后台重新核对条件，保存对局记录后才启动时钟。
-        if self.game is None or self.game.move_history or self.active or not self.ready or not self.fresh() or self.mask != START_OCCUPANCY:
+        if self.game is None or self.game.move_history or self.game_id is not None or self.active or not self.ready or not self.fresh() or self.mask != occupancy(fen_board(self.initial_fen)):
             raise ValueError("Check a fresh, matching starting board first")
         if verified is not True:
             raise ValueError("Confirm the physical piece types and colors")
         self.clocks = [self.minutes * 60000 if self.minutes else None] * 2
-        self.game_id = self.store.start(self.white, self.black, self.mode, self.minutes, self.game.fen(), self.clock_values())
+        status = self.game.status()
+        result = ("0-1" if self.game.fen().split()[1] == "w" else "1-0") if status.startswith("Checkmate") else "1/2-1/2" if status and status != "Check." else "*"
+        terminal = {"result": result, "reason": status} if result != "*" else {}
+        self.game_id = self.store.start(self.white, self.black, self.mode, self.minutes, self.game.fen(), self.clock_values(), **terminal)
+        self.result, self.reason = result, status
         self.verified = True
-        self.active, self.paused = True, False
+        self.active, self.paused = result == "*", False
         self.last_tick = self.now()
-        self.message = "White to move. Play on the physical board."
+        self.message = status or ("White" if self.game.fen().split()[1] == "w" else "Black") + " to move. Play on the physical board."
         self.committed_generation = self.board_generation
         self.maybe_search()
 
@@ -177,7 +190,7 @@ class GameSession:
         if self.motion_active:
             return  # 运动中的传感器变化只作实况，不作为玩家走法提交。
         if not self.active:
-            if self.ready and mask != START_OCCUPANCY:
+            if self.ready and mask != occupancy(fen_board(self.initial_fen)):
                 self.ready = self.verified = False
             return
         if self.synchronized():
@@ -340,7 +353,7 @@ class GameSession:
             self.message = "Waiting for the complete physical move."
             return False
         # Build a candidate first: a failed SQLite commit must not advance the live game.
-        candidate = self.game_factory()
+        candidate = self.game_factory(fen=self.initial_fen) if self.starting_position == "custom" else self.game_factory()
         try:
             for prior in self.game.move_history:
                 if not candidate.play(prior):
@@ -428,9 +441,11 @@ class GameSession:
         self.promotions = []
         self.feedback_command = "LED_CLEAR"
 
-    def _search_move(self, fen, legal, history):
+    def _search_move(self, fen, legal, history, initial_fen=None):
         if self.engine is None:
             self.engine = self.engine_factory()
+        if initial_fen is not None:
+            return self.engine.best_move(fen, legal, 2000, history, initial_fen=initial_fen)
         return self.engine.best_move(fen, legal, 2000, history)
 
     def maybe_search(self, force_hint=False):
@@ -456,7 +471,8 @@ class GameSession:
         if coach:
             self.search = self.coach_worker.submit(self.coach_request, fen, tuple(self.game.legal_moves()))
         else:
-            self.search = self.worker.submit(self._search_move, fen, tuple(self.game.legal_moves()), tuple(self.game.move_history))
+            self.search = self.worker.submit(self._search_move, fen, tuple(self.game.legal_moves()), tuple(self.game.move_history),
+                                             self.initial_fen if self.starting_position == "custom" else None)
         self.hint_error = ""
         self.message = "AI coach is thinking. You can keep playing." if coach else "Stockfish is thinking. Board input remains active."
 
@@ -513,6 +529,7 @@ class GameSession:
         return {"active": self.active, "paused": self.paused, "ready": self.ready and self.fresh(),
                 "verified": self.verified, "synced": self.synchronized(), "restore": self.restore,
                 "game_id": self.game_id, "mode": self.mode, "minutes": self.minutes,
+                "initial_fen": self.initial_fen, "starting_position": self.starting_position,
                 "fen": self.game.fen() if self.game else "", "white": self.white["name"] if self.white else "",
                 "black": self.black["name"] if self.black else "", "white_ms": self.clock_values()[0],
                 "black_ms": self.clock_values()[1], "last_move": self.last_move, "computer_move": self.computer_move,

@@ -67,7 +67,9 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     add_test(NAME touch_ui_service_integration COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/../tests/ui_service_tests.py")
-    set_tests_properties(touch_ui_service_integration PROPERTIES
+    add_test(NAME custom_position_ui_integration COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tests/custom_position_ui_tests.py")
+    set_tests_properties(custom_position_ui_integration touch_ui_service_integration PROPERTIES
         ENVIRONMENT "SCB_TOUCH_UI_BINARY=$<TARGET_FILE:scb_touch_ui>" TIMEOUT 60)
 endif()
 if(NOT SCB_UI_HEADLESS)

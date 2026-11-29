@@ -23,6 +23,7 @@ from scb_link import ScbLink, DeviceError
 from ui_game import GameSession
 from ui_hardware import execute_motion, reset_fault, stopped_status, fresh_snapshot
 from led_diagnostics import LedDiagnostics
+from position_presets import PRESETS, validate_position
 
 
 def socket_path():
@@ -133,6 +134,18 @@ class UiCore:
             return self.handle_led_diagnostic(request)
         if self.led_diagnostics.owned and cmd in {"prepare", "start", "resume", "execute_computer", "commit", "confirm_computer"}:
             raise ValueError("Exit LED diagnostics and wait for an acknowledged clear before gameplay")
+        if cmd == "position_validate":
+            try:
+                result = validate_position(request.get("fen"))
+                return dict(type="position", valid=True, revision=request.get("revision"), requested_fen=request.get("fen"), **result)
+            except (ValueError, RuntimeError) as exc:
+                return dict(type="position", valid=False, revision=request.get("revision"), requested_fen=request.get("fen"), error=str(exc))
+        if cmd == "position_edit":
+            if self.session.active or self.session.paused:
+                raise ValueError("End the current game before changing the starting position")
+            self.session.ready = self.session.verified = False
+            self.session.board_at = None
+            return None
         self.session.tick_clock_only()
         self.notice = ""
         if cmd == "connect":
@@ -165,7 +178,8 @@ class UiCore:
                 raise ValueError("Wait for motion to stop before preparing another game")
             self.session.prepare(request.get("mode"), request.get("white_id"), request.get("black_id"),
                                  request.get("human", "w"), request.get("minutes"), request.get("guidance"),
-                                 request.get("coach_white"), request.get("coach_black"))
+                                 request.get("coach_white"), request.get("coach_black"),
+                                 starting_position=request.get("starting_position", "traditional"), fen=request.get("fen"))
         elif cmd == "scan":
             if not self.link:
                 raise ValueError("Connect the board before scanning")
@@ -460,6 +474,7 @@ class UiCore:
                       "led_feedback_pending": self.led_job is not None,
                       "engine_error": self.session.hint_error})
         state["led_diagnostics"] = self.led_diagnostics.state()
+        state["position_presets"] = PRESETS
         expected = None
         if self.session.game:
             from board_game import occupancy, fen_board

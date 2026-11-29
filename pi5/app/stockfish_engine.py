@@ -129,7 +129,7 @@ class Stockfish:
             self._ready()
 
     # Send position/go through UCI, enforce the response budget and validate bestmove.
-    def best_move(self, fen, legal_moves, movetime_ms=DEFAULT_MOVE_TIME_MS, history=None):
+    def best_move(self, fen, legal_moves, movetime_ms=DEFAULT_MOVE_TIME_MS, history=None, *, initial_fen=START_FEN):
         # Short searches remain available to explicit diagnostic/test callers.
         if not isinstance(movetime_ms, int) or not 50 <= movetime_ms <= MAX_ENGINE_TURN_MS:
             raise ValueError("movetime_ms must be 50..5000 (game entry points use 2000..5000)")
@@ -146,6 +146,8 @@ class Stockfish:
             history = tuple(history)
             if not all(isinstance(m, str) and MOVE.fullmatch(m) for m in history):
                 raise ValueError("Invalid game history")
+        if not isinstance(initial_fen, str) or len(initial_fen.split()) != 6 or any(ord(c)<32 or ord(c)>126 for c in initial_fen):
+            raise ValueError("Expected one ASCII six-field starting FEN")
         with self._transaction:
             started = time.monotonic()
             deadline = started + MAX_ENGINE_TURN_MS / 1000
@@ -155,7 +157,7 @@ class Stockfish:
                     self._send("position fen " + fen)
                 else:
                     # Preserve repetition history when using our start-position Game.
-                    self._send("position startpos" + (" moves " + " ".join(history) if history else ""))
+                    self._send(("position startpos" if initial_fen == START_FEN else "position fen " + initial_fen) + (" moves " + " ".join(history) if history else ""))
                 remaining_ms = int((deadline - time.monotonic()) * 1000) - 50
                 if remaining_ms < 1:
                     raise TimeoutError("Engine turn exceeded the 5-second response budget")

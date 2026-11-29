@@ -21,7 +21,7 @@ class Game:
     """Own a rules-engine game and expose its text-based C API to Python."""
 
     # Load the native C API with ctypes and create a libchess-backed game.
-    def __init__(self, library=LIBRARY):
+    def __init__(self, library=LIBRARY, *, fen=None):
         rules = ctypes.CDLL(str(library))
         rules.scb_rules_create.restype = ctypes.c_void_p
         rules.scb_rules_destroy.argtypes = [ctypes.c_void_p]
@@ -44,9 +44,29 @@ class Game:
             function.restype = ctypes.c_bool
         self.rules = rules
         self.move_history = []
-        self.handle = rules.scb_rules_create()
+        self.handle = None
+        if fen is None:
+            self.handle = rules.scb_rules_create()
+        else:
+            if not isinstance(fen, str) or "\0" in fen:
+                raise ValueError("FEN syntax: expected one ASCII FEN line")
+            try:
+                encoded=fen.encode("ascii")
+            except UnicodeEncodeError as exc:
+                raise ValueError("FEN syntax: ASCII characters only") from exc
+            try:
+                create=rules.scb_rules_create_fen
+            except AttributeError as exc:
+                raise RuntimeError("Rebuild the native rules library for Custom Mode support") from exc
+            create.argtypes=[ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t]
+            create.restype=ctypes.c_void_p
+            error=ctypes.create_string_buffer(256)
+            self.handle=create(encoded,error,len(error))
+            if not self.handle:
+                raise ValueError(error.value.decode("ascii") or "Invalid custom position")
         if not self.handle:
             raise RuntimeError("Could not create the chess rules engine.")
+        self.initial_fen = self.fen()
 
     def close(self):
         if self.handle:
@@ -61,7 +81,7 @@ class Game:
 
     def text(self, name, size):
         buffer = ctypes.create_string_buffer(size)
-        if not getattr(self.rules, name)(self.handle, buffer, size):
+        if not getattr(self.rules, name)(self.handle, buffer, size) and name != "scb_rules_legal_moves":
             raise RuntimeError(f"Could not read {name} from the rules engine.")
         return buffer.value.decode("ascii")
 

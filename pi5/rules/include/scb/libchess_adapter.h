@@ -19,6 +19,8 @@ typedef struct ScbRulesGame ScbRulesGame;
 
 // 创建新棋局，用完后记得销毁。
 ScbRulesGame *scb_rules_create(void);
+// Validated orthodox FEN; failure returns NULL and a readable error.
+ScbRulesGame *scb_rules_create_fen(const char *fen, char *error, size_t capacity);
 void scb_rules_destroy(ScbRulesGame *game);
 
 // 第一个只问合不合法，第二个会真的把这一步走到棋盘上。

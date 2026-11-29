@@ -20,7 +20,7 @@ def main():
     arguments = args.arguments
     if arguments[:1] == ["--"]:
         arguments = arguments[1:]
-    if any(arg in {"--smoke-test", "--input-test", "--snapshots", "--service-test"} for arg in arguments):
+    if any(arg in {"--smoke-test", "--input-test", "--snapshots", "--service-test", "--custom-service-test"} for arg in arguments):
         return subprocess.call([args.binary, *arguments])
     database = None
     if "--database" in arguments:

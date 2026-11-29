@@ -123,6 +123,9 @@ static unsigned accept_line(UiBridge *b, char *line, uint32_t now) {
     } else if(!strcmp(kind, "review")) {
         destination = b->review; capacity = sizeof(b->review); change = SCB_BRIDGE_REVIEW;
     }
+    if(!strcmp(kind, "position")) {
+        destination = b->position; capacity = sizeof(b->position); change = SCB_BRIDGE_POSITION;
+    }
     if(!destination || strlen(line) >= capacity) return 0;
     snprintf(destination, capacity, "%s", line);
     return change;
