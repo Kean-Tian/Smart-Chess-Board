@@ -24,18 +24,18 @@ Create players in that library through the existing Players page. This is option
 ## Touchscreen workflow: Basic Knight Practice
 
 1. Create/select normal player profiles, then open **New game → Custom Mode → Presets**.
-2. Select **Basic Knight Practice** (description: *Practice knight movement and basic chess rules.*). This loads the complete position into the editor:
+2. Select **Basic Knight Practice** (description: *Practice knight movement and basic chess rules with widely spaced pieces.*). This loads the complete position into the editor:
 
    ```text
-   4k3/8/8/8/8/8/4P3/4K1N1 w - - 0 1
+   K6k/8/8/8/8/8/P7/6N1 w - - 0 1
    ```
 
-   White king e1, white pawn e2, white knight g1, black king e8. White to move, no castling, no en passant, halfmove 0, fullmove 1. No manual editor placement or FEN typing is needed. Preset selection remains editable.
+   White king a8, white pawn a2, white knight g1, black king h8. The pieces are widely spaced for physical sensor practice. White to move, no castling, no en passant, halfmove 0, fullmove 1. No manual editor placement or FEN typing is needed. Preset selection remains editable.
 3. Press **Continue to game settings**. The production native rules engine validates the position before continuing. Choose Two players, Vs computer or With coaching, players/human side, clock and existing mode-specific guidance/coaching settings. The current restrictions remain: local guidance/hints in Two players; offline Stockfish in Vs computer; independent optional online advice in Coaching.
 4. Press **Set up the board**. The target diagram shows the actual selected position. Place those four physical pieces, with all other squares empty. Connect the existing ESP32 port through the usual connection control.
 5. **Pieces / differences** lists all 64 logical squares in eight pages with required piece/color and missing/unexpected occupancy. It updates with available sensor data; unavailable sensing is never treated as an empty square. Use this to resolve mismatches. The logical board orientation and firmware square names are unchanged.
 6. Return and press **Check position**. It requests the existing SCAN/STATUS workflow. Start remains gated on fresh matching occupancy plus **I verified piece types and colors**. Hall sensing does not identify piece types/colors; verify those on the real board yourself. Changing the draft or preparing a different FEN invalidates old readiness/confirmation.
-7. Press **Start game**. Play any legal move, not a scripted sequence. For example g1f3, g1h3, e2e3 or e2e4 are available from the starting position, but their availability is calculated by libchess. An illegal move follows the existing rejection/restoration path; clocks, turns and accepted records use the ordinary GameSession transaction flow. No preset-specific move/LED/error response is hardcoded.
+7. Press **Start game**. Play any legal move, not a scripted sequence. For example g1e2, g1f3, g1h3, a2a3 or a2a4 are available from the starting position, but their availability is calculated by libchess. An illegal move follows the existing rejection/restoration path; clocks, turns and accepted records use the ordinary GameSession transaction flow. No preset-specific move/LED/error response is hardcoded.
 8. End the game normally. Open **History**, select the saved game and review Previous/Next. Ply zero is the saved custom initial FEN; later positions are the actual accepted saved positions.
 
 ## Manual editor and FEN import

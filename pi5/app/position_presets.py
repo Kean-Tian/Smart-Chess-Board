@@ -6,8 +6,8 @@ PRESETS = (
     {'id': 'standard', 'name': 'Standard Starting Position',
      'description': 'The standard chess starting position.', 'fen': STANDARD_FEN},
     {'id': 'basic-knight', 'name': 'Basic Knight Practice',
-     'description': 'Practice knight movement and basic chess rules.',
-     'fen': '4k3/8/8/8/8/8/4P3/4K1N1 w - - 0 1'},
+     'description': 'Practice knight movement and basic chess rules with widely spaced pieces.',
+     'fen': 'K6k/8/8/8/8/8/P7/6N1 w - - 0 1'},
 )
 
 

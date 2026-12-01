@@ -24,8 +24,10 @@ class FenTests(unittest.TestCase):
         for p in PRESETS:
             self.assertEqual(validate_position(p['fen'])['fen'],p['fen'])
         with Game(fen=KNIGHT) as g:
-            self.assertEqual(set(fen_board(g.fen())),{4,12,6,60})
-            self.assertTrue({'g1f3','g1h3','e2e3','e2e4'} <= set(g.legal_moves()))
+            self.assertEqual(g.fen(), 'K6k/8/8/8/8/8/P7/6N1 w - - 0 1')
+            self.assertEqual(fen_board(g.fen()),{56:'K',8:'P',6:'N',63:'k'})
+            self.assertEqual({m[2:4] for m in g.legal_moves() if m[:2]=='g1'}, {'e2','f3','h3'})
+            self.assertEqual({m for m in g.legal_moves() if m[:2]=='a2'}, {'a2a3','a2a4'})
             self.assertNotIn('g1g3',g.legal_moves())
             self.assertFalse(g.play('g1g3'))
             self.assertTrue(g.play('g1f3'))
@@ -39,8 +41,8 @@ class FenTests(unittest.TestCase):
           (KNIGHT.replace(' - - ',' - e3 '),'Position'),
           ('4k3/8/8/8/8/8/4R3/4K3 w - - 0 1','Position'),
           (KNIGHT.replace('0 1','-1 1'),'syntax'),(KNIGHT.replace('0 1','0 0'),'Position'),
-          (KNIGHT+' extra','syntax'),(KNIGHT+'\x00ignored','syntax'),(KNIGHT.replace('4k3','9k'),'syntax'),
-          (KNIGHT.replace('4k3','22k3'),'syntax'),('z'*201,'syntax')]
+          (KNIGHT+' extra','syntax'),(KNIGHT+'\x00ignored','syntax'),(KNIGHT.replace('K6k','9k'),'syntax'),
+          (KNIGHT.replace('K6k','K33k'),'syntax'),('z'*201,'syntax')]
         for fen,error in cases:
             with self.subTest(fen=fen):
                 with self.assertRaisesRegex(ValueError,error): Game(fen=fen)
@@ -54,7 +56,7 @@ class FenTests(unittest.TestCase):
                 self.assertEqual(g.status(),status)
                 if status!='Check.': self.assertEqual(g.legal_moves(),[])
         with Game(fen=KNIGHT.replace(' w ',' b ')) as g:
-            self.assertEqual(g.fen().split()[1],'b'); self.assertIn('e8e7',g.legal_moves())
+            self.assertEqual(g.fen().split()[1],'b'); self.assertIn('h8h7',g.legal_moves())
     def test_castling_en_passant_and_promotion(self):
         for fen,move in [
           ('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1','e1g1'),
@@ -114,7 +116,7 @@ class SessionTests(unittest.TestCase):
     def test_illegal_restore_guidance_clocks_and_record_atomicity(self):
         self.start();s=self.session;self.t+=1
         s.on_board(s.mask & ~(1<<6));s.event('LIFT g1')
-        self.assertEqual(s.legal_destinations,['f3','h3'])
+        self.assertEqual(s.legal_destinations,['e2','f3','h3'])
         self.assertTrue(s.feedback_command.startswith('GUIDE '))
         before=s.game.fen()
         s.on_board((s.mask & ~(1<<6)) | (1<<22));s.event('MOVE g1g3')
@@ -129,15 +131,15 @@ class SessionTests(unittest.TestCase):
     def test_failed_write_preserves_custom_live_position(self):
         self.start();s=self.session;before=s.game.fen()
         self.store.db.execute("CREATE TRIGGER reject_custom BEFORE INSERT ON game_moves BEGIN SELECT RAISE(ABORT,'isolated failure'); END")
-        s.on_board(expected_occupancy(before,'e2e4'))
-        with self.assertRaises(Exception): s.commit('e2e4')
+        s.on_board(expected_occupancy(before,'a2a4'))
+        with self.assertRaises(Exception): s.commit('a2a4')
         self.assertEqual(s.game.fen(),before);self.assertEqual(s.game.move_history,[])
         self.assertEqual(self.store.review(s.game_id,0)['total'],0)
     def test_black_starts_and_only_black_clock_runs(self):
         fen=KNIGHT.replace(' w ',' b ');self.start(fen)
         self.t+=.5;self.session.tick()
         self.assertEqual(self.session.clock_values(),(300000,299500))
-        self.move('e8e7');self.assertEqual(self.session.game.fen().split()[1],'w')
+        self.move('h8h7');self.assertEqual(self.session.game.fen().split()[1],'w')
     def test_active_and_paused_games_cannot_be_replaced(self):
         self.start();s=self.session;before=s.game.fen();gid=s.game_id
         for paused in (False,True):
@@ -165,12 +167,12 @@ class SessionTests(unittest.TestCase):
             self.assertTrue(s.commit(move,explicit=True))
             self.assertEqual(s.game.move_history,[move]);s.end('*')
     def test_persistence_reopen_and_backward_compatible_traditional(self):
-        self.start();self.move('e2e4');s=self.session;gid=s.game_id;s.end('*')
+        self.start();self.move('a2a4');s=self.session;gid=s.game_id;s.end('*')
         self.session.prepare('pvp',1,2,'w',0);s.on_board(START_OCCUPANCY);s.check();s.start(True);old=s.game_id;s.end('*')
         with_store=GameStore(self.path)
         try:
             self.assertEqual(with_store.review(gid,0)['fen'],KNIGHT)
-            self.assertEqual(with_store.review(gid,1)['move'],'e2e4')
+            self.assertEqual(with_store.review(gid,1)['move'],'a2a4')
             self.assertEqual(with_store.review(old,0)['fen'],STANDARD_FEN)
             self.assertEqual(with_store.db.execute('PRAGMA user_version').fetchone()[0],2)
         finally:with_store.close()
@@ -186,12 +188,12 @@ class SessionTests(unittest.TestCase):
         s=self.session
         calls=[]
         class Engine:
-            def best_move(self,*args,**kw): calls.append((args,kw));return 'e8e7'
+            def best_move(self,*args,**kw): calls.append((args,kw));return 'h8h7'
             def close(self): pass
         s.engine_factory=Engine
         self.start(KNIGHT.replace(' w ',' b '),'pvc')
         s.search.result(timeout=1);s.poll_search()
-        self.assertEqual(s.computer_move,'e8e7')
+        self.assertEqual(s.computer_move,'h8h7')
         self.assertEqual(calls[0][1]['initial_fen'],KNIGHT.replace(' w ',' b '))
     def test_native_stockfish_emits_fen_history_not_startpos(self):
         # Mock only UCI transport, retaining the production command construction.
@@ -211,7 +213,7 @@ class SessionTests(unittest.TestCase):
         try:
             diagnostic.prepare('pvp',1,2,'w',0,starting_position='custom',fen=KNIGHT)
             diagnostic.connection(True);diagnostic.on_board(occupancy(fen_board(KNIGHT)));diagnostic.check();diagnostic.start(True)
-            diagnostic.on_board(expected_occupancy(KNIGHT,'e2e4'));diagnostic.event('MOVE e2e4');diagnostic.end('*')
+            diagnostic.on_board(expected_occupancy(KNIGHT,'a2a4'));diagnostic.event('MOVE a2a4');diagnostic.end('*')
             self.assertEqual(diagnostic_store.history()['total'],1)
             self.assertEqual(self.store.history()['total'],0)
         finally:diagnostic.close();diagnostic_store.close()

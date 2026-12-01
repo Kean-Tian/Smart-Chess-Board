@@ -161,6 +161,6 @@ This version reconstructs those supplied patches; the Pi was unreachable when co
 
 ## Traditional and Custom starting positions
 
-**New game** now has **Traditional** (default) and **Custom Mode**, independently of the existing PvP / offline PvC / Coaching choices. Custom Mode includes a touchscreen piece editor, six-field FEN import, optional advanced parameters and **Preset Positions**. Select **Basic Knight Practice** to load White Ke1/Pe2/Ng1 and Black Ke8 automatically, then validate and continue through normal physical occupancy and piece-identity confirmation. These are real playable games saved/reviewed through the existing GameStore, not scripted demonstrations.
+**New game** now has **Traditional** (default) and **Custom Mode**, independently of the existing PvP / offline PvC / Coaching choices. Custom Mode includes a touchscreen piece editor, six-field FEN import, optional advanced parameters and **Preset Positions**. Select **Basic Knight Practice** to load White Ka8/Pa2/Ng1 and Black Kh8 automatically, then validate and continue through normal physical occupancy and piece-identity confirmation. These are real playable games saved/reviewed through the existing GameStore, not scripted demonstrations.
 
 See [CUSTOM_POSITIONS.md](CUSTOM_POSITIONS.md) for the complete touchscreen procedure, rules validation, adding presets, build/test results and scoped rollback. Rebuild with `sh pi5/ui/setup.sh` for this update: the new validated FEN API requires both the rules library and UI. Existing database schema/version and records are preserved.

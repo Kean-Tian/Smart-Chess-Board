@@ -1581,11 +1581,11 @@ bool scb_ui_custom_service_test(void) {
     if(!wait_json(bridge.state,"$.type","state") || position.custom || !press("new-game")) return false;
     if(!press("position-custom") || current!=UI_CUSTOM_EDITOR || !press("custom-presets")) return false;
     if(!press_action(A_PRESET_LOAD,1) || current!=UI_CUSTOM_EDITOR) return false;
-    const char *knight="4k3/8/8/8/8/8/4P3/4K1N1 w - - 0 1";
+    const char *knight="K6k/8/8/8/8/8/P7/6N1 w - - 0 1";
     if(strcmp(position.fen,knight)) return false;
     // Clear, place, replace, erase and restore through actual native widgets.
     if(!press("custom-clear")) return false;
-    const int cells[]={60,52,62,4}, choices[]={0,5,4,6};
+    const int cells[]={0,48,62,7}, choices[]={0,5,4,6};
     for(int i=0;i<4;++i)
         if(!press_action(A_CUSTOM_PIECE,choices[i]) || !press_action(A_CUSTOM_SQUARE,cells[i])) return false;
     if(strcmp(position.fen,knight)) return false;
