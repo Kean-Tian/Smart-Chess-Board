@@ -1,5 +1,11 @@
 # CoreXY motor control component
 
+Current integration: the main ScbCore now uses this unchanged motor algorithm as
+its sole motor owner. It adds one-shot diagnostic calibration and safe-off/reference
+policy; see [CoreXY integration](../../../docs/COREXY_INTEGRATION.md). The bench and
+its component-level hold-on-completion behavior are preserved. The original
+integration-boundary/history notes below describe the state before that handover.
+
 Shared C component for the final ESP32-S3 application and the current ESP32-S3
 bench. It uses ESP-IDF's existing component build and a GPIO-write callback, with
 no chip-specific pin numbers, dependencies beyond the C library, allocations,

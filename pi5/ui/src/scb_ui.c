@@ -23,9 +23,9 @@ typedef enum {
     A_USE_PLAYER, A_PREPARE, A_CHECK, A_VERIFIED, A_START, A_PAUSE, A_END,
     A_CONFIRM_END, A_HINT, A_CONFIRM_MOVE, A_PROMOTE, A_CONNECT,
     A_HISTORY_PAGE, A_REVIEW, A_REVIEW_STEP, A_GUIDANCE, A_SCAN, A_SQUARE, A_CONFIRM_COMPUTER, A_COACH, A_COACH_RETRY,
-    A_RESET_FAULT, A_EXECUTE_COMPUTER, A_ROTATE_DIAGNOSTICS, A_QUIT,
+    A_RESET_FAULT, A_EXECUTE_COMPUTER, A_AUTOMATED_MOVEMENT, A_ROTATE_DIAGNOSTICS, A_QUIT,
     A_LED_OPEN, A_LED_START, A_LED_PAUSE, A_LED_RESUME, A_LED_STOP, A_LED_RESTART,
-    A_LED_COLOR, A_LED_SQUARE, A_LED_CLEAR, A_LED_PATTERN,
+    A_LED_COLOR, A_LED_SQUARE, A_LED_CLEAR, A_LED_PATTERN, A_MOTOR_OPEN, A_MOTOR_STOP, A_MOTOR_AUTHORIZE,
     A_POSITION_KIND, A_CUSTOM_PIECE, A_CUSTOM_SQUARE, A_CUSTOM_CLEAR, A_CUSTOM_STANDARD,
     A_CUSTOM_TURN, A_CUSTOM_VALIDATE, A_PRESET_LOAD, A_FEN_APPLY, A_ADVANCED_APPLY, A_CUSTOM_CASTLE, A_CUSTOM_PAGE,
     A_PRESET_SAVE, A_PRESET_SECTION, A_PRESET_RENAME, A_PRESET_DELETE, A_PRESET_SUBMIT, A_PRESET_CANCEL
@@ -47,7 +47,7 @@ static bool quit_requested;
 static int64_t editing_id, deleting_id;
 static lv_obj_t *name_input, *form_error;
 static char database_path[4096];
-static const char *screen_names[] = {"home", "setup", "profiles", "history", "player-editor", "board-setup", "game", "review", "move-editor", "diagnostics", "instructions", "coaching", "board-test", "led-test", "led-auto", "led-manual", "led-current", "custom-editor", "position-presets", "fen-import", "position-advanced", "required-pieces"};
+static const char *screen_names[] = {"home", "setup", "profiles", "history", "player-editor", "board-setup", "game", "review", "move-editor", "diagnostics", "instructions", "coaching", "board-test", "led-test", "led-auto", "led-manual", "led-current", "custom-editor", "position-presets", "fen-import", "position-advanced", "required-pieces", "motor-test"};
 static const char *mode_codes[] = {"pvp", "pvc", "coach"};
 static const char *mode_titles[] = {"Two players", "Vs computer", "With coaching"};
 static UiBridge bridge;
@@ -55,7 +55,7 @@ static struct {
     /* 界面中的临时选择；真正的对局状态由 Python 后台确认。 */
     int mode, human, minutes, pick_side, port_index, history_offset, review_return;
     ScbPlayer white, black;
-    bool verified, show_hint, ending, review_pending, reconnecting, guidance[2], human_guidance;
+    bool verified, show_hint, ending, review_pending, reconnecting, guidance[2], human_guidance, automated_movement;
     int selected_square, coach[2], diagnostic_rotation;
     int64_t review_id, review_ply, review_total;
     char instruction_move[8];
@@ -69,7 +69,7 @@ static lv_obj_t *piece_images[64], *sensor_tiles[64], *custom_tiles[64], *setup_
 static uint64_t setup_expected;
 static lv_obj_t *coaching_buttons[2], *coaching_text, *coaching_retry;
 static lv_obj_t *guidance_buttons[3], *scan_button, *sensor_detail, *sensor_timing, *computer_confirm;
-static lv_obj_t *fault_reset_button, *automatic_button;
+static lv_obj_t *fault_reset_button, *automatic_button, *automation_setting, *automation_notice;
 static char local_notice[256], port_options[1600];
 static unsigned last_changes;
 static uint32_t last_live_refresh;
@@ -206,7 +206,7 @@ static void shell(const char *title, const char *subtitle) {
     coaching_buttons[0] = coaching_buttons[1] = coaching_text = coaching_retry = NULL;
     for(int i = 0; i < 3; ++i) guidance_buttons[i] = NULL;
     scan_button = sensor_detail = sensor_timing = computer_confirm = NULL;
-    fault_reset_button = automatic_button = NULL;
+    fault_reset_button = automatic_button = automation_setting = automation_notice = NULL;
     memset(sensor_tiles, 0, sizeof(sensor_tiles));
     memset(custom_tiles, 0, sizeof(custom_tiles));
     memset(setup_tiles, 0, sizeof(setup_tiles));
@@ -225,7 +225,7 @@ static void shell(const char *title, const char *subtitle) {
             current == UI_REQUIRED_PIECES ? UI_BOARD_SETUP :
             current == UI_REVIEW ? (UiScreen)config.review_return : (current == UI_MOVE_EDITOR || current == UI_INSTRUCTIONS || current == UI_COACHING) ? UI_GAME :
             current == UI_BOARD_SETUP ? (config.reconnecting ? UI_GAME : UI_SETUP) :
-            current == UI_DIAGNOSTICS || current == UI_LED_TEST ? UI_BOARD_TEST :
+            current == UI_DIAGNOSTICS || current == UI_LED_TEST || current == UI_MOTOR_TEST ? UI_BOARD_TEST :
             current == UI_LED_AUTO || current == UI_LED_MANUAL || current == UI_LED_CURRENT ? UI_LED_TEST : UI_HOME;
         button(root(), LV_SYMBOL_LEFT, 32, 88, 80, 80, false, "back", A_NAV, back, screen_names[back]);
     }
@@ -320,9 +320,12 @@ static void setup(void) {
             lv_obj_set_style_text_font(control, font(20), 0);
         }
     } else if(config.mode == 1) {
-        lv_obj_t *control = button(root(), config.human_guidance ? "Human Player Guidance: ON" : "Human Player Guidance: OFF",
-                                  32, 1010, 656, 64, false, "setup-guidance-human", A_GUIDANCE, 2, NULL);
-        lv_obj_set_style_text_font(control, font(24), 0);
+        lv_obj_t *control = button(root(), config.human_guidance ? "Human Player\nGuidance: ON" : "Human Player\nGuidance: OFF",
+                                  32, 1010, 320, 64, false, "setup-guidance-human", A_GUIDANCE, 2, NULL);
+        lv_obj_set_style_text_font(control, font(20), 0);
+        control = button(root(), config.automated_movement ? "Automated Movement:\nON" : "Automated Movement:\nOFF",
+                         368, 1010, 320, 64, false, "setup-automated-movement", A_AUTOMATED_MOVEMENT, 0, NULL);
+        lv_obj_set_style_text_font(control, font(20), 0);
     } else if(config.mode == 2)
         text(root(), "Online AI advice is optional for each player.", 32, 1020, 656, 20, MUTED);
     status_label = text(root(), "", 32, 1084, 656, 20, RED);
@@ -538,15 +541,15 @@ static void active_game(void) {
     lv_obj_t *info = box(root(), 32, 590, 656, 310, PAPER, 24);
     text(info, "GAME STATUS / MOVE FEEDBACK", 24, 20, 608, 20, MUTED);
     /* 多个错误格子可上下滚动查看，不能用省略号截掉恢复指引。 */
-    lv_obj_t *feedback = box(info, 24, 76, 608, 160, PAPER, 0);
+    char mode[16];
+    ui_json_text(&bridge, bridge.state, "$.mode", mode, sizeof(mode));
+    lv_obj_t *feedback = box(info, 24, 76, 608, !strcmp(mode, "pvc") ? 100 : 160, PAPER, 0);
     lv_obj_add_flag(feedback, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(feedback, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(feedback, LV_SCROLLBAR_MODE_AUTO);
     status_label = text(feedback, "", 0, 0, 608, 24, INK);
     lv_obj_set_height(status_label, LV_SIZE_CONTENT);
     lv_label_set_long_mode(status_label, LV_LABEL_LONG_WRAP);
-    char mode[16];
-    ui_json_text(&bridge, bridge.state, "$.mode", mode, sizeof(mode));
     if(!strcmp(mode, "coach")) {
         for(int i = 0; i < 2; ++i) {
             coaching_buttons[i] = button(info, "", 24+i*312, 248, 296, 48, false,
@@ -556,9 +559,13 @@ static void active_game(void) {
         hint_button = button(root(), "AI coaching", 32, 940, 208, 80, false, "ai-coaching", A_NAV, UI_COACHING, "coaching");
         lv_obj_set_style_text_font(hint_button, font(24), 0);
     } else if(!strcmp(mode, "pvc")) {
-        guidance_buttons[2] = button(info, "Human Player Guidance: OFF", 24, 248, 608, 48, false,
+        guidance_buttons[2] = button(info, "Human Player Guidance: OFF", 24, 184, 608, 48, false,
                                      "game-guidance-human", A_GUIDANCE, 2, NULL);
         lv_obj_set_style_text_font(guidance_buttons[2], font(20), 0);
+        automation_setting = button(info, "Automated Movement: OFF", 24, 248, 608, 48, false,
+                                    "game-automated-movement", A_AUTOMATED_MOVEMENT, 0, NULL);
+        lv_obj_set_style_text_font(automation_setting, font(20), 0);
+        automation_notice = text(root(), "Manual execution.", 32, 904, 656, 20, MUTED);
     } else {
         for(int i = 0; i < 2; ++i) {
             guidance_buttons[i] = button(info, i ? "Black Guidance: OFF" : "White Guidance: OFF",
@@ -653,6 +660,7 @@ static void diagnostics(void) {
     lv_label_set_long_mode(status_label, LV_LABEL_LONG_DOT);
 }
 #include "led_test_ui.inc"
+#include "motor_test_ui.inc"
 #include "custom_position_ui.inc"
 #include "user_preset_ui.inc"
 
@@ -686,6 +694,7 @@ static void instructions(void) {
         snprintf(lines+used, sizeof(lines)-used, "%d. %s\n\n", i+1, step);
     }
     text(card, lines[0] ? lines : "Waiting for a validated computer move.", 24, 32, 608, 28, INK);
+    automation_notice = text(root(), "", 32, 954, 656, 20, MUTED);
     status_label = text(root(), "", 32, 976, 656, 24, MUTED);
     lv_obj_set_height(status_label, 104);
     lv_label_set_long_mode(status_label, LV_LABEL_LONG_DOT);
@@ -1053,14 +1062,23 @@ static void refresh_live(void) {
             button_value(computer_confirm, value);
         } else lv_obj_add_flag(computer_confirm, LV_OBJ_FLAG_HIDDEN);
         disable(computer_confirm, !active || paused || !known || !replacement_needed || state_flag("$.restore") || !state_flag("$.computer_action.placement_matches"));
-        bool automatic = state_flag("$.automatic_motion_enabled") && state_flag("$.computer_action.automatic_eligible");
+        bool automatic = state_flag("$.automated_movement") && state_flag("$.automated_movement_ready") &&
+                         state_flag("$.automatic_motion_enabled") && state_flag("$.computer_action.automatic_eligible");
         if(automatic) lv_obj_remove_flag(automatic_button, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(automatic_button, LV_OBJ_FLAG_HIDDEN);
         disable(automatic_button, !online || !active || paused || !state_flag("$.synced") || state_flag("$.motion_busy") || state_flag("$.usb_busy"));
         if(!wanted[0] && online && !error[0]) snprintf(message, sizeof(message), "No computer move pending. Return to the game.");
     }
     if(current == UI_BOARD_TEST || current == UI_LED_TEST || is_led_page(current)) refresh_led_page();
+    if(current == UI_BOARD_TEST || current == UI_MOTOR_TEST) refresh_motor_test();
     if(current == UI_REVIEW && error[0]) label_value(review_move, error);
+    if(automation_setting) {
+        button_value(automation_setting, state_flag("$.automated_movement") ? "Automated Movement: ON" : "Automated Movement: OFF");
+        disable(automation_setting, !online || !active || state_flag("$.motion_setting_locked"));
+    }
+    if(automation_notice)
+        label_value(automation_notice, state_flag("$.automated_movement") && !state_flag("$.automated_movement_ready") ?
+                    "Not ready. Use manual computer-move instructions." : "Manual execution.");
     char board_fault[256];
     if((current == UI_BOARD_SETUP || current == UI_GAME || current == UI_DIAGNOSTICS || current == UI_INSTRUCTIONS) && ui_json_text(&bridge, bridge.state, "$.fault", board_fault, sizeof(board_fault)) && board_fault[0])
         snprintf(message, sizeof(message), "Fault: %.150s. Resolve it; Board Test > Reset fault, then Resume.", board_fault);
@@ -1075,6 +1093,7 @@ static void click(lv_event_t *event) {
         /* 交给主循环正常退出，继续执行窗口、数据库及后台清理。 */
         case A_QUIT: quit_requested = true; break;
         case A_NAV:
+            if(!strcmp(hit.id, "new-game")) config.automated_movement = false;
             if(hit.value == UI_PROFILES && current == UI_HOME) config.pick_side = -1;
             scb_ui_show((UiScreen)hit.value);
             if(hit.value == UI_HISTORY) request_history();
@@ -1145,8 +1164,8 @@ static void click(lv_event_t *event) {
             config.show_hint = config.mode == 2;
             char quoted_fen[450];
             if(!ui_json_quote(&bridge, position.fen, quoted_fen, sizeof(quoted_fen))) break;
-            if(command("{\"cmd\":\"prepare\",\"mode\":\"%s\",\"white_id\":%" PRId64 ",\"black_id\":%" PRId64 ",\"human\":\"%s\",\"minutes\":%d,\"guidance_white\":%s,\"guidance_black\":%s,\"guidance_human\":%s,\"coach_white\":%s,\"coach_black\":%s,\"starting_position\":\"%s\",\"fen\":%s}",
-                mode_codes[config.mode], config.white.id, config.black.id, config.human ? "b" : "w", config.minutes, config.guidance[0] ? "true" : "false", config.guidance[1] ? "true" : "false", config.human_guidance ? "true" : "false",
+            if(command("{\"cmd\":\"prepare\",\"mode\":\"%s\",\"white_id\":%" PRId64 ",\"black_id\":%" PRId64 ",\"human\":\"%s\",\"minutes\":%d,\"guidance_white\":%s,\"guidance_black\":%s,\"guidance_human\":%s,\"automated_movement\":%s,\"coach_white\":%s,\"coach_black\":%s,\"starting_position\":\"%s\",\"fen\":%s}",
+                mode_codes[config.mode], config.white.id, config.black.id, config.human ? "b" : "w", config.minutes, config.guidance[0] ? "true" : "false", config.guidance[1] ? "true" : "false", config.human_guidance ? "true" : "false", config.mode == 1 && config.automated_movement ? "true" : "false",
                 config.coach[0] == 1 ? "true" : "false", config.coach[1] == 1 ? "true" : "false", position.custom ? "custom" : "traditional", quoted_fen)) scb_ui_show(UI_BOARD_SETUP);
             break;
         }
@@ -1172,6 +1191,12 @@ static void click(lv_event_t *event) {
             break;
         case A_COACH_RETRY: command("{\"cmd\":\"hint\"}"); break;
         case A_HINT: config.show_hint = true; command("{\"cmd\":\"hint\"}"); break;
+        case A_AUTOMATED_MOVEMENT:
+            if(current == UI_SETUP) {
+                config.automated_movement = !config.automated_movement;
+                scb_ui_show(UI_SETUP);
+            } else command("{\"cmd\":\"automated_movement\",\"enabled\":%s}", state_flag("$.automated_movement") ? "false" : "true");
+            break;
         case A_GUIDANCE:
             if(current == UI_SETUP) {
                 if(hit.value == 2) config.human_guidance = !config.human_guidance;
@@ -1197,6 +1222,14 @@ static void click(lv_event_t *event) {
         case A_ROTATE_DIAGNOSTICS:
             /* Fixed PCB view: rotation is disabled. */
             scb_ui_show(UI_DIAGNOSTICS);
+            break;
+        case A_MOTOR_OPEN:
+            if(state_flag("$.motor_diagnostics.owned")) { scb_ui_show(UI_MOTOR_TEST); break; }
+            if(command("{\"cmd\":\"motor_diag_enter\"}")) scb_ui_show(UI_MOTOR_TEST);
+            break;
+        case A_MOTOR_STOP: command("{\"cmd\":\"motor_diag_stop\"}"); break;
+        case A_MOTOR_AUTHORIZE:
+            command("{\"cmd\":\"motor_diag_authorize\",\"enabled\":%s}", state_flag("$.motor_diagnostics.authorized") ? "false" : "true");
             break;
         case A_LED_OPEN: {
             const char *modes[] = {"auto", "manual", "current"};
@@ -1270,6 +1303,14 @@ static void click(lv_event_t *event) {
 }
 void scb_ui_show(UiScreen screen) {
     /* 页面编号相当于路由，决定调用哪个页面创建函数。 */
+    if(current == UI_MOTOR_TEST && screen != current) {
+        if(motor_pending_screen < 0) command("{\"cmd\":\"motor_diag_exit\"}");
+        char phase[24]; ui_json_text(&bridge, bridge.state, "$.motor_diagnostics.phase", phase, sizeof(phase));
+        if(state_flag("$.motor_diagnostics.owned") && service_online() && strcmp(phase,"error")) {
+            motor_pending_screen = (int)screen;
+            return;
+        }
+    }
     if(is_led_page(current) && screen != current) {
         char phase[32];
         ui_json_text(&bridge, bridge.state, "$.led_diagnostics.phase", phase, sizeof(phase));
@@ -1285,6 +1326,7 @@ void scb_ui_show(UiScreen screen) {
     position.preset_dialog=0;
     position.preset_pending=false;
     position.preset_error=position.preset_submit=position.preset_cancel=NULL;
+    motor_summary = motor_message = motor_authorize = motor_stop = NULL;
     current = screen;
     if(entering_presets) preset_request_list();
     switch(screen) {
@@ -1306,6 +1348,7 @@ void scb_ui_show(UiScreen screen) {
         case UI_POSITION_ADVANCED: position_advanced(); break;
         case UI_REQUIRED_PIECES: required_pieces(); break;
         case UI_BOARD_TEST: board_test_menu(); break;
+        case UI_MOTOR_TEST: motor_test_page(); break;
         case UI_LED_TEST: led_test_menu(); break;
         case UI_LED_AUTO: case UI_LED_MANUAL: case UI_LED_CURRENT: led_test_page(); break;
         default: break;
@@ -1334,6 +1377,10 @@ void scb_ui_init(const char *path) {
     scb_ui_show(UI_HOME);
 }
 void scb_ui_shutdown(void) {
+    if(state_flag("$.motor_diagnostics.owned")) {
+        ui_bridge_send(&bridge, "{\"cmd\":\"motor_diag_exit\"}");
+        ui_bridge_poll(&bridge, lv_tick_get());
+    }
     if(state_flag("$.led_diagnostics.owned")) {
         ui_bridge_send(&bridge, "{\"cmd\":\"led_diag_exit\"}");
         ui_bridge_poll(&bridge, lv_tick_get());
@@ -1380,6 +1427,13 @@ void scb_ui_tick(void) {
         position.preset_pending=false;
         disable(position.preset_submit,true);disable(position.preset_cancel,false);
         label_value(position.preset_error,"Connection lost. Changes may have been saved. Cancel and reopen My Presets before retrying.");
+    }
+    if(motor_pending_screen >= 0) {
+        char phase[24]; ui_json_text(&bridge, bridge.state, "$.motor_diagnostics.phase", phase, sizeof(phase));
+        if(!state_flag("$.motor_diagnostics.owned") || !service_online() || !strcmp(phase,"error")) {
+            UiScreen target=(UiScreen)motor_pending_screen; motor_pending_screen=-1;
+            scb_ui_show(target);
+        }
     }
     if(led_pending_screen >= 0) {
         char phase[32];
@@ -1490,11 +1544,14 @@ bool scb_ui_smoke_test(void) {
         if(hits[i].value != 2) return false;
         ++guidance_count;
     }
-    if(guidance_count != 1 || config.human_guidance) return false;
+    if(guidance_count != 1 || config.human_guidance || config.automated_movement) return false;
+    if(!press("setup-automated-movement") || !config.automated_movement || config.human_guidance) return false;
     if(!press("setup-guidance-human") || !config.human_guidance || !press("side-black") || !config.human_guidance) return false;
     lv_refr_now(NULL);
-    if(!label_bounds(root()) || !press("side-white") || !press("setup-guidance-human") || config.human_guidance) return false;
+    if(!config.automated_movement || !label_bounds(root()) || !press("side-white") || !press("setup-guidance-human") || config.human_guidance) return false;
+    if(!press("setup-automated-movement") || config.automated_movement) return false;
     if(!press("mode-pvp") || config.guidance[0] || config.guidance[1]) return false;
+    for(unsigned i=0;i<hit_count;++i) if(hits[i].action == A_AUTOMATED_MOVEMENT) return false;
     if(!press("setup-guidance") || !config.guidance[0] || config.guidance[1]) return false;
     if(!press("setup-guidance-black") || !config.guidance[0] || !config.guidance[1]) return false;
     lv_refr_now(NULL);
@@ -1544,6 +1601,7 @@ bool scb_ui_smoke_test(void) {
     }
     scb_ui_show(UI_SETUP);
     if(!press("mode-coach") || config.coach[0] != -1 || config.coach[1] != -1) return false;
+    for(unsigned i=0;i<hit_count;++i) if(hits[i].action == A_AUTOMATED_MOVEMENT) return false;
     if(!press("prepare") || current != UI_SETUP || !strstr(lv_label_get_text(status_label), "each choose")) return false;
     if(!press("coach-white-on") || !press("coach-black-off") || config.coach[0] != 1 || config.coach[1] != 0) return false;
     lv_refr_now(NULL);
@@ -1777,10 +1835,21 @@ bool scb_ui_service_test(void) {
     if(current != UI_LED_TEST) return false;
     /* Verify PvC setup serialization for both selected human colors, without
      * starting another game or asking the emulator to impersonate gameplay. */
-    if(!press("back") || !press("back") || !press("new-game") || !press("mode-computer")) return false;
+    if(!press("back") || current != UI_BOARD_TEST || !wait_json(bridge.state,"$.usb_busy","0") || !press("motor-test")) return false;
+    if(!wait_json(bridge.state,"$.motor_diagnostics.phase","idle") || current != UI_MOTOR_TEST) return false;
+    for(unsigned i=0;i<hit_count;++i) if(!strcmp(hits[i].id,"motor-unavailable") && !lv_obj_has_state(hits[i].obj,LV_STATE_DISABLED)) return false;
+    if(!press("motor-authorize") || !wait_json(bridge.state,"$.motor_diagnostics.authorized","1") ||
+       state_flag("$.motor_diagnostics.actuation_ready")) return false;
+    if(!press("motor-stop") || !wait_json(bridge.state,"$.motor_diagnostics.authorized","0") ||
+       !wait_json(bridge.state,"$.motor_diagnostics.safe_acknowledged","1")) return false;
+    if(!press("back") || !wait_json(bridge.state,"$.motor_diagnostics.owned","0")) return false;
+    scb_ui_tick();
+    if(current != UI_BOARD_TEST || !press("back") || !press("new-game") || !press("mode-computer")) return false;
+    if(!press("setup-automated-movement") || !config.automated_movement) return false;
     if(!press("setup-guidance-human") || !press("side-black") || !config.human_guidance || !press("prepare")) return false;
     if(!wait_json(bridge.state, "$.mode", "pvc") || !wait_json(bridge.state, "$.human", "b") ||
        !wait_json(bridge.state, "$.guidance_human", "1") || state_flag("$.guidance_white")) return false;
+    if(!state_flag("$.automated_movement") || state_flag("$.automated_movement_ready")) return false;
     if(!press("back") || !press("side-white") || !config.human_guidance || !press("prepare")) return false;
     if(!wait_json(bridge.state, "$.human", "w") || !wait_json(bridge.state, "$.guidance_white", "1") || state_flag("$.guidance_black")) return false;
     if(!press("back") || !press("setup-guidance-human") || !press("prepare") || !wait_json(bridge.state, "$.guidance_human", "0")) return false;
@@ -1800,6 +1869,12 @@ bool scb_ui_service_test(void) {
     if(!wait_json(bridge.state, "$.usb_busy", "0") || !press("check-position") ||
        !wait_json(bridge.state, "$.ready", "1") || !press("verify-pieces") || !press("start-game") ||
        !wait_json(bridge.state, "$.active", "1") || current != UI_GAME) return false;
+    if(!state_flag("$.automated_movement") || state_flag("$.automated_movement_ready") || !automation_setting ||
+       !strstr(lv_label_get_text(automation_notice), "Not ready")) return false;
+    if(!press("game-automated-movement") || !wait_json(bridge.state, "$.automated_movement", "0") ||
+       state_flag("$.guidance_human")) return false;
+    if(!press("game-automated-movement") || !wait_json(bridge.state, "$.automated_movement", "1") ||
+       state_flag("$.guidance_human") || state_flag("$.automated_movement_ready")) return false;
     if(!press("game-guidance-human") || !wait_json(bridge.state, "$.guidance_human", "1") ||
        !state_flag("$.guidance_black") || state_flag("$.guidance_white")) return false;
     if(!press("game-guidance-human") || !wait_json(bridge.state, "$.guidance_human", "0")) return false;

@@ -24,6 +24,7 @@ from board_coordinates import BoardCoordinateLink
 from ui_game import GameSession
 from ui_hardware import execute_motion, reset_fault, stopped_status, fresh_snapshot
 from led_diagnostics import LedDiagnostics
+from motor_diagnostics import MotorDiagnostics
 from position_presets import PRESETS, validate_position
 from user_position_presets import UserPositionPresets
 
@@ -65,6 +66,7 @@ class UiCore:
         self.led_diagnostics = LedDiagnostics(self.led_io, now)
         self.stop_io = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scb-stop")
         self.stop_job = None
+        self.motor_diagnostics = MotorDiagnostics(self.io, self.stop_io)
         self.motion_job = self.led_job = None
         self.motion_cancel = threading.Event()
         self.motion_context = None
@@ -86,6 +88,18 @@ class UiCore:
         self.diagnostic_error = ""
         self.board_barrier = 0.0
 
+    def automatic_movement_readiness(self):
+        """Read-only capability gate, deliberately closed pending hardware review.
+
+        STATUS origin/steps and SCB_AUTOMATIC_MOTION are necessary legacy gates,
+        not evidence of integrated CoreXY, calibration or collision-free paths.
+        No runtime request or environment variable can assert these verifications.
+        """
+        return {"ready": False, "runtime_opt_in": bool(self.automatic_motion),
+                "calibration_verified": False, "path_clearance_verified": False,
+                "motion_integration_verified": False,
+                "reason": "Not ready: hardware setup and movement paths need verification. Follow the manual move instructions."}
+
     def stop_motion(self):
         # STOP uses the short-request worker, so a long MOVE wait cannot delay it.
         if self.motion_job or self.session.motion_active:
@@ -97,6 +111,7 @@ class UiCore:
 
     def latch_fault(self, reason):
         self.fault = str(reason)
+        self.motor_diagnostics.stop(self.link)
         self.led_diagnostics.stop(exit_mode=True)
         self.check_after = None
         self.session.ready = False
@@ -133,6 +148,10 @@ class UiCore:
     def handle(self, request):
         # 接收 UI 的 JSON 命令，分发给棋盘连接或游戏状态模块。
         cmd = request.get("cmd")
+        if isinstance(cmd, str) and cmd.startswith("motor_diag_"):
+            return self.handle_motor_diagnostic(request)
+        if self.motor_diagnostics.owned and cmd in {"prepare", "start", "resume", "execute_computer", "commit", "confirm_computer"}:
+            raise ValueError("Exit Motor & Magnet Test and verify STOP before gameplay")
         if isinstance(cmd, str) and cmd.startswith("led_diag_"):
             return self.handle_led_diagnostic(request)
         if self.led_diagnostics.owned and cmd in {"prepare", "start", "resume", "execute_computer", "commit", "confirm_computer"}:
@@ -200,7 +219,8 @@ class UiCore:
                                  request.get("coach_white"), request.get("coach_black"),
                                  starting_position=request.get("starting_position", "traditional"), fen=request.get("fen"),
                                  guidance_white=request.get("guidance_white"), guidance_black=request.get("guidance_black"),
-                                 guidance_human=request.get("guidance_human"))
+                                 guidance_human=request.get("guidance_human"),
+                                 automated_movement=request.get("automated_movement", False))
         elif cmd == "scan":
             if not self.link:
                 raise ValueError("Connect the board before scanning")
@@ -208,6 +228,10 @@ class UiCore:
             self.submit("poll", lambda: self.poll_board(diagnostics=True))
         elif cmd == "guidance":
             self.session.set_guidance(request.get("enabled"), side=request.get("side"))
+        elif cmd == "automated_movement":
+            if self.motion_job or (self.stop_job and not self.stop_job.done()):
+                raise ValueError("Wait for physical movement and stopping to finish before changing this setting")
+            self.session.set_automated_movement(request.get("enabled"))
         elif cmd == "coaching":
             self.session.set_coaching(request.get("side"), request.get("enabled"))
         elif cmd == "check":
@@ -253,6 +277,11 @@ class UiCore:
             link = self.link
             self.submit("reset_fault", lambda: reset_fault(link))
         elif cmd == "execute_computer":
+            if not self.session.automated_movement:
+                raise ValueError("Automated Movement is OFF; follow the manual move instructions")
+            readiness = self.automatic_movement_readiness()
+            if not readiness["ready"]:
+                raise ValueError(readiness["reason"])
             if not self.automatic_motion:
                 raise ValueError("Automatic motion is not enabled; execute the move manually")
             if self.fault or not self.link or self.motion_job or self.job:
@@ -297,10 +326,35 @@ class UiCore:
             raise ValueError("Unknown UI command")
         return None
 
+    def handle_motor_diagnostic(self, request):
+        cmd = request.get("cmd")
+        diagnostic = self.motor_diagnostics
+        if cmd in {"motor_diag_stop", "motor_diag_exit"}:
+            diagnostic.stop(self.link, exit_mode=cmd == "motor_diag_exit")
+            return None
+        if (self.session.active or self.session.paused or self.motion_job or self.session.motion_active
+                or self.stop_job or self.led_diagnostics.owned or self.fault):
+            raise ValueError("Motor diagnostics require no game, motion, LED ownership or unresolved fault")
+        if not self.link:
+            raise ValueError("Connect the board in Sensor Test first")
+        if cmd == "motor_diag_enter":
+            if self.job:
+                raise ValueError("Wait for board I/O to finish")
+            diagnostic.enter(self.link)
+        elif cmd == "motor_diag_authorize":
+            diagnostic.authorize(request.get("enabled"))
+        else:
+            if not diagnostic.owned or not diagnostic.authorized:
+                raise ValueError("Explicit operator authorization is required")
+            raise ValueError("Actuation unavailable: hardware calibration and paths remain unverified")
+        return None
+
     def handle_led_diagnostic(self, request):
         """Diagnostic namespace: no GameSession mutator, clock tick or store write."""
         cmd = request.get("cmd")
         diagnostic = self.led_diagnostics
+        if self.motor_diagnostics.owned:
+            raise ValueError("Exit Motor & Magnet Test before LED diagnostics")
         if cmd in {"led_diag_exit", "led_diag_stop", "led_diag_clear"}:
             diagnostic.stop(exit_mode=cmd == "led_diag_exit")
             return None
@@ -479,6 +533,7 @@ class UiCore:
             self.session.maybe_search()
         self.feedback_update()
         self.led_diagnostics.update(self.link, normal_busy=self.led_job is not None)
+        self.motor_diagnostics.update(self.link)
 
     def state(self):
         # 诊断页面复用同一串口，不另开连接，也不会驱动电机或修改局面。
@@ -494,6 +549,13 @@ class UiCore:
                       "motion_busy": self.motion_job is not None,
                       "led_feedback_pending": self.led_job is not None,
                       "engine_error": self.session.hint_error})
+        readiness = self.automatic_movement_readiness()
+        state.update({"automated_movement_ready": readiness["ready"],
+                      "automated_movement_readiness": readiness,
+                      "automated_movement_status": readiness["reason"] if self.session.automated_movement else "Manual execution.",
+                      "motion_setting_locked": self.session.motion_active or self.motion_job is not None or
+                                               bool(self.stop_job and not self.stop_job.done())})
+        state["motor_diagnostics"] = self.motor_diagnostics.state()
         state["led_diagnostics"] = self.led_diagnostics.state()
         state["position_presets"] = PRESETS
         expected = None
@@ -508,6 +570,7 @@ class UiCore:
         return state
 
     def controller_lost(self):
+        self.motor_diagnostics.stop(self.link, exit_mode=True)
         self.led_diagnostics.stop(exit_mode=True)
         if self.session.motion_active:
             self.latch_fault("UI disconnected during motion")
@@ -516,6 +579,7 @@ class UiCore:
             self.session.pause("UI disconnected. Reconnect and resume when ready.")
 
     def close(self):
+        self.motor_diagnostics.close(self.link)
         self.stop_motion()
         diagnostic_owned = self.led_diagnostics.owned
         if diagnostic_owned and self.led_job is not None:

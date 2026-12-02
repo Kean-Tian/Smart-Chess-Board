@@ -60,15 +60,6 @@ static bool read_pin(void *ctx, unsigned pin) {
     (void)ctx;
     return gpio_get_level((gpio_num_t)pin) != 0;
 }
-/* Send one STEP pulse to the selected motor driver. */
-static bool pulse_pin(void *ctx, unsigned pin) {
-    (void)ctx;
-    /* A4988 DIR setup margin, then independent X_STEP or Y_STEP. */
-    esp_rom_delay_us(SCB_STEP_HIGH_US);
-    if (gpio_set_level((gpio_num_t)pin, 1) != ESP_OK) return false;
-    esp_rom_delay_us(SCB_STEP_HIGH_US);
-    return gpio_set_level((gpio_num_t)pin, 0) == ESP_OK;
-}
 /* Encode the pixel buffer as GRB pulses and transmit it through RMT. */
 static bool transmit_leds(const ScbLedGrid *grid) {
     size_t n = 0;
@@ -242,7 +233,7 @@ void app_main(void) {
     ESP_ERROR_CHECK(rmt_new_copy_encoder(&encoder, &led_encoder));
     ESP_ERROR_CHECK(rmt_enable(led_channel));
     configASSERT(xTaskCreate(led_writer, "scb_led", 3072, NULL, 3, NULL) == pdPASS);
-    ScbIo io = {.write = write_pin, .read = read_pin, .pulse = pulse_pin,
+    ScbIo io = {.write = write_pin, .read = read_pin,
         .show_leds = show_leds, .emit = emit_frame, .stats = read_stats};
     if (!scb_core_init(&core, io, esp_timer_get_time())) {
         scb_core_fault(&core, "INIT");

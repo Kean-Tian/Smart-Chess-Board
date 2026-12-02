@@ -61,6 +61,8 @@ class EmulatedMcu:
                 self.commands.append(command)
                 if command == "SCAN":
                     self.send(f"BOARD {rank_mask(self.mask):016X}\nACK {ident} SCAN\n")
+                elif command == "MOTOR_STATUS":
+                    self.send(f"STATUS {ident} config=0 required=127 origin=0 enabled=0 moving=0 microsteps=0 verified=0\n")
                 elif command == "TIMING":
                     self.send(f"TIMING {ident} frames=500 frame_us=10000 max_us=11000 misses=0 debounce_us=10000\n")
                 elif command == "STATUS":

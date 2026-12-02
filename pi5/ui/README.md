@@ -41,7 +41,9 @@ Pages omit the team-name header, LOCAL UI badge and physical-board footer.
 
 Manual execution remains the default. In computer mode, open **Computer move / instructions** and follow the real Stockfish move manually. Instructions describe removals, moving a second piece and replacing a pawn where required. Replacement acceptance requires both matching occupancy and explicit confirmation of the specified piece.
 
-For a separately calibrated and hardware-verified mechanism, launch the service with `SCB_AUTOMATIC_MOTION=1` to expose **Execute automatically** for simple computer moves only. It requires a valid origin/steps declaration, then sends GOTO and MOVE through the existing MCU interface. Human moves are blocked until both DONE and a newly requested matching SNAPSHOT arrive. A mismatch, interruption or fault pauses the game without recording the computer move. No automatic capture, collision avoidance, CoreXY conversion or homing is supplied by this interface; these need separate hardware/motion integration. Tests use simulated actuators only.
+**Automated Movement** is a separate Vs computer preference in New game and Current game, default OFF for a new game. It applies to either human color and all starting positions, independently of Human Player Guidance. Changing it never starts motion, changes the position or interrupts a movement in progress. ON currently displays **Not ready. Use manual computer-move instructions.** The backend execution gate remains closed pending verified motor integration, calibration and collision-free paths, even with the legacy `SCB_AUTOMATIC_MOTION=1` opt-in. Keep executing computer moves manually.
+
+The existing future execution interfaces remain: validate a simple computer move, check calibration/status, approach with GOTO, transfer with MOVE, wait for DONE, request a new SNAPSHOT and commit only if expected occupancy matches. Failures stop/pause without retry or acceptance. Captures, castling, en passant and promotion remain manual; no path planning or firmware algorithm was added. Motion integration regressions use a clearly labelled, test-only readiness fixture and simulated actuators; production readiness cannot be enabled by a UI request or environment flag.
 
 Faults survive USB reconnection. Resolve the physical cause, then use **Board test → Sensor Test → Reset fault**. The service checks safe idle outputs, a cleared MCU fault latch and fresh matching occupancy. Reset does not resume play; press **Resume** separately. It invalidates the carriage reference, which must be declared again before another automatic move. Firmware without SNAPSHOT/CLEAR_FAULT support cannot pass reset/resume verification.
 
@@ -63,6 +65,22 @@ The service sends `GUIDE` for all legal destination squares, `MARK ... LEGAL` fo
 - **View position:** opens the last recorded position without altering the live game, useful when restoring an illegal move. Back returns to Active Game. Clocks continue while viewing unless paused.
 
 Board disconnect, stale sensor data or local UI-controller loss pauses an active game. Reconnection never silently resumes clocks or accepts an unverified position. An engine error does not fabricate a move. A failed SQLite move write does not advance the logical position.
+
+## Motor & Magnet Test preparation
+
+Board Test now includes **Motor & Magnet Test** alongside Sensor Test and LED
+Test. It requires an existing connection, no active/paused game, no motion or LED
+owner, and no unresolved fault. Opening reads STATUS/MOTOR_STATUS only. All jog,
+magnet, Cartesian, reference, square and transfer controls remain disabled while
+calibration/hardware/path verification is missing. **Authorize future tests**
+records consent only; it cannot enable those controls or send ARM.
+
+STOP and exit use the existing priority STOP worker and check safe outputs.
+Unknown or failed shutdown retains ownership until a safe stop is verified;
+use Sensor Test to reconnect/reset faults, then reopen the motor page and retry
+STOP. Never infer physical safety from an unknown/disconnected state. The
+[proposed electrical/mechanical procedure](../../docs/MOTOR_MAGNET_TEST_PROCEDURE.md)
+is for a separately approved future hardware session, not an automatically run test.
 
 ## Board connection
 

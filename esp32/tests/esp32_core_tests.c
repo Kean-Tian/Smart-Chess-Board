@@ -11,7 +11,13 @@ typedef struct {
     size_t used;
 } Fake;
 static bool write_pin(void *v, unsigned pin, bool high) {
-    Fake *f = v; assert(pin < SCB_GPIO_COUNT); f->pins[pin] = high; return true;
+    Fake *f = v; assert(pin < SCB_GPIO_COUNT);
+    if (high && !f->pins[pin] && (pin == SCB_PIN_X_STEP || pin == SCB_PIN_Y_STEP)) {
+        assert(!f->pins[SCB_PIN_MOTOR_EN]);
+        if (f->fail_pulse) return false;
+        if (pin == SCB_PIN_X_STEP) ++f->x_pulses; else ++f->y_pulses;
+    }
+    f->pins[pin] = high; return true;
 }
 static bool read_pin(void *v, unsigned pin) {
     Fake *f = v;
@@ -26,14 +32,6 @@ static bool read_pin(void *v, unsigned pin) {
        a placed magnet produces a HIGH digital output. */
     return f->board[row * 8 + col];
 }
-static bool pulse(void *v, unsigned pin) {
-    Fake *f = v;
-    assert(!f->pins[SCB_PIN_MOTOR_EN]);
-    if (f->fail_pulse) return false;
-    if (pin == SCB_PIN_X_STEP) ++f->x_pulses;
-    else { assert(pin == SCB_PIN_Y_STEP); ++f->y_pulses; }
-    return true;
-}
 static bool leds(void *v, const ScbLedGrid *grid) {
     Fake *f = v; assert(grid); ++f->renders; return true;
 }
@@ -45,7 +43,7 @@ static void emit(void *v, const char *s) {
 static void init(ScbCore *c, Fake *f) {
     memset(f, 0, sizeof(*f));
     assert(scb_core_init(c, (ScbIo){.ctx = f, .write = write_pin, .read = read_pin,
-        .pulse = pulse, .show_leds = leds, .emit = emit}, 1));
+        .show_leds = leds, .emit = emit}, 1));
     assert(f->pins[SCB_PIN_MOTOR_EN] && !f->pins[SCB_PIN_MAGNET]);
     assert(!c->active_low);
 }
@@ -156,7 +154,7 @@ static void test_protocol(void) {
     contains(&f, "ERR 9 COMMAND_OR_ARGS\n");
     cmd(&c, "@10 LED_CLEAR extra\n", 500); assert(f.renders == renders);
     cmd(&c, "@11 SET_STEPS 0\n@12 SET_STEPS 9999999999999999999999\n", 600);
-    assert(!c.steps_per_tile);
+    assert(!c.calibration_fields);
     char longline[300]; memset(longline, 'X', sizeof(longline));
     scb_core_feed(&c, longline, sizeof(longline), 700);
     cmd(&c, "MAGNET ON\n@13 STATUS\n", 800);
@@ -211,30 +209,58 @@ static void test_fresh_raw_diagnostics_and_unchanged_stable_frames(void) {
     cmd(&c, "@62 RAW TRACE\n", 62002);
     contains(&f, "SENSOR_RAW frame=6 mux=000 A0=10:0 A1=9:0 A2=8:0 inputs=10000000 occupy=0000000000000001 polarity=HIGH\n");
 }
-static void arm(ScbCore *c) { cmd(c, "PING\nARM\nSET_STEPS 3\nORIGIN a1\n", 1000); assert(c->armed && c->origin_valid); }
+/* Simulation calibration ONLY, not our mechanism's measured values. */
+static void configure(ScbCore *c) {
+    cmd(c, "MOTOR_MAP 1 1 1 -1\nMOTOR_SCALE 10 10\nMOTOR_LIMITS -20 20 -20 20\n"
+           "MOTOR_PROFILE 10 20\nMOTOR_MICROSTEPS 1\nMOTOR_GEOMETRY 1 1 0 0\nMOTOR_TIMING 100000 100000\n", 1000);
+    assert(c->calibration_fields == SCB_MOTOR_CALIBRATION_FIELDS && c->motor.initialized);
+}
+static void arm(ScbCore *c) {
+    configure(c);
+    cmd(c, "PING\nARM\nMOTOR_ENABLE CONFIRM\nMOTOR_REFERENCE 0 0\n", 1001);
+    assert(c->armed && c->motor.referenced && c->motor.enabled);
+}
 static void test_motion(void) {
     ScbCore c; Fake f; init(&c, &f);
-    cmd(&c, "@1 MOVE a1 b1\n", 10); contains(&f, "ERR 1 NOT_ARMED\n");
-    arm(&c); cmd(&c, "@2 GOTO b1\n", 2000); ticks(&c, 2000, 45);
-    assert(f.x_pulses == 3 && !f.y_pulses && c.x == 3);
-    assert(!c.moving && f.pins[SCB_PIN_MOTOR_EN]); contains(&f, "DONE 2 MOTION\n");
-    cmd(&c, "@3 MOVE a1 a2\n", 49000); contains(&f, "ERR 3 SOURCE_NOT_ALIGNED\n");
-    cmd(&c, "@4 MOVE b1 b2\n", 50000); assert(c.magnet && !f.pins[SCB_PIN_MOTOR_EN]);
-    ticks(&c, 50000, 150); assert(f.y_pulses == 3 && !c.moving && !c.magnet);
-    contains(&f, "DONE 4 MOTION\n");
-    cmd(&c, "HOME\n", 201000); contains(&f, "NO_HOME_SWITCHES");
-    cmd(&c, "@5 GOTO h8\n@6 STOP\n", 202000);
-    assert(!c.armed && !c.moving && !c.origin_valid && !c.magnet && f.pins[SCB_PIN_MOTOR_EN]);
-    contains(&f, "ERR 5 STOPPED\n"); contains(&f, "ACK 6 STOP\n");
+    cmd(&c, "@1 MOTOR_XY 1 0\n", 10); contains(&f, "ERR 1 NOT_ARMED\n");
+    cmd(&c, "PING\nARM\n@2 MOTOR_ENABLE CONFIRM\n", 20);
+    contains(&f, "ERR 2 CALIBRATION_REQUIRED"); cmd(&c,"STOP\n",30);
+    arm(&c);
+    cmd(&c,"@30 MAGNET ON\n@31 MOTOR_ENABLE CONFIRM\nMOTOR_POSITION\n",1500);
+    contains(&f,"ERR 30 MOTOR_ACTIVE");contains(&f,"ERR 31 BUSY");contains(&f,"estimated=1");
+    assert(!c.magnet);
+    cmd(&c, "@3 MOTOR_XY 1 0\n", 2000); ticks(&c, 2000, 800);
+    assert(f.x_pulses == 10 && f.y_pulses == 10); /* Coordinated CoreXY, not legacy axes. */
+    assert(!c.moving && !c.motor.enabled && !c.motor.referenced && !c.armed);
+    assert(f.pins[SCB_PIN_MOTOR_EN] && !c.magnet); contains(&f, "DONE 3 MOTION\n");
+    cmd(&c,"PING\nARM\n@4 MOTOR_JOG A 2\n",803000);contains(&f,"ERR 4 NOT_ARMED");
+    cmd(&c,"STOP\n",804000);
+    arm(&c);cmd(&c,"@5 MOTOR_JOG A 5\n",2000);ticks(&c,2000,500);
+    assert(f.x_pulses == 15 && f.y_pulses == 10); /* Only A. */
+    init(&c,&f);arm(&c);cmd(&c,"@6 MOTOR_JOG B -5\n",2000);ticks(&c,2000,500);
+    assert(f.x_pulses == 0 && f.y_pulses == 5 && !f.pins[SCB_PIN_Y_DIR]);
+    init(&c,&f);arm(&c);cmd(&c,"@7 MOTOR_XY 100 0\n",2000);contains(&f,"ERR 7 LIMIT");
+    assert(!c.moving && !c.motor.enabled && !c.motor.referenced);contains(&f,"FAULT LIMIT");
+    init(&c,&f);arm(&c);
+    cmd(&c,"@8 GOTO b1\n@9 MOVE a1 b1\nHOME\n",3000);
+    contains(&f,"ERR 8 PATH_UNVERIFIED");contains(&f,"ERR 9 PATH_UNVERIFIED");contains(&f,"NO_HOME_SWITCHES");
+    cmd(&c,"@10 MOTOR_XY 10 0\n",4000);scb_core_tick(&c,120000);
+    unsigned edges=f.x_pulses+f.y_pulses; assert(edges > 0);
+    cmd(&c,"@11 STOP\n",121000);
+    assert(!c.armed && !c.moving && !c.motor.referenced && !c.magnet && f.pins[SCB_PIN_MOTOR_EN]);
+    assert(f.x_pulses+f.y_pulses == edges);
+    contains(&f,"ERR 10 STOPPED");contains(&f,"ACK 11 STOP");
+    cmd(&c,"@32 MOTOR_POSITION\nMOTOR_STATUS\nMOTOR_RESET\n",122000);
+    contains(&f,"ERR 32 REFERENCE_REQUIRED");contains(&f,"verified=0");
+    assert(!c.calibration_fields && !c.motor.initialized && !c.motor.referenced);
 }
 static void test_watchdogs(void) {
     ScbCore c; Fake f; init(&c, &f); arm(&c);
-    cmd(&c, "@21 MOVE a1 h8\n", 2000);
-    /* Late PING does not rescue stale armed/motion state. */
-    cmd(&c, "@22 PING\n", 3000000);
+    cmd(&c, "@21 MOTOR_XY 10 0\n", 2000);
+    cmd(&c, "@22 PING\n", 3000000); /* Late heartbeat cannot rescue old movement. */
     assert(!c.armed && !c.moving && !c.magnet && f.pins[SCB_PIN_MOTOR_EN]);
     contains(&f, "ERR 21 LINK_TIMEOUT\n");
-    init(&c, &f); arm(&c); cmd(&c, "MAGNET ON\n", 2000);
+    init(&c, &f); cmd(&c,"PING\nARM\nMAGNET ON\n",2000);
     for (int i = 1; i <= 6; ++i) {
         cmd(&c, "PING\n", i * 1000000);
         if (i < 5) cmd(&c, "MAGNET ON\n", i * 1000000);
@@ -242,8 +268,15 @@ static void test_watchdogs(void) {
     }
     assert(!c.magnet && !c.armed); contains(&f, "FAULT MAGNET_TIMEOUT\n");
     init(&c, &f); arm(&c); f.fail_pulse = true;
-    cmd(&c, "GOTO b1\n", 2000); scb_core_tick(&c, 4000);
-    assert(!c.moving && !c.armed && f.pins[SCB_PIN_MOTOR_EN]); contains(&f, "FAULT GPIO\n");
+    cmd(&c, "MOTOR_XY 1 0\n", 2000); scb_core_tick(&c, 120000);
+    assert(!c.moving && !c.armed && !c.motor.referenced && f.pins[SCB_PIN_MOTOR_EN]);contains(&f,"FAULT GPIO");
+    init(&c,&f);arm(&c);cmd(&c,"MOTOR_XY 10 0\n",2000);
+    c.move_started = -30000000; scb_core_tick(&c,3000);
+    contains(&f,"FAULT MOTION_TIMEOUT");assert(!c.moving && !c.motor.referenced);
+    init(&c,&f);arm(&c);c.motor_enabled_at=-5000000;scb_core_tick(&c,3000);
+    contains(&f,"FAULT HOLD_TIMEOUT");assert(!c.motor.enabled && !c.motor.referenced);
+    init(&c,&f);cmd(&c,"MOTOR_MAP 1 1 1 1\nMOTOR_SCALE nan 1\n",10);
+    contains(&f,"INVALID_CALIBRATION");assert(!c.calibration_fields && f.pins[SCB_PIN_MOTOR_EN]);
 }
 static void test_ambiguous_and_led_mapping(void) {
     ScbMoveTracker t; ScbBoardEvent e; bool b[64] = {0};
@@ -279,7 +312,7 @@ static void test_spec_timing_and_power_defaults(void) {
     assert(c.scan_misses > 0 && c.max_frame_us >= SCB_SCAN_LIMIT_US);
     /* Sensor/LED traffic while moving still advances complete scan frames. */
     init(&c, &f); arm(&c);
-    cmd(&c, "GOTO h8\n", 2000);
+    cmd(&c, "MOTOR_XY 10 0\n", 2000);
     for (int i = 1; i <= 200; ++i) {
         if (i % 5 == 0) cmd(&c, "LED a1 10 0 0\n", 2000 + i * 1000);
         scb_core_tick(&c, 2000 + i * 1000);
@@ -334,10 +367,10 @@ static void test_fresh_snapshot_fault_latch_and_guidance(void) {
     contains(&f, "fault=TEST_MOTION"); contains(&f, "ERR 83 FAULT_LATCHED");
     assert(!strcmp(c.fault, "TEST_MOTION"));
     cmd(&c, "CLEAR_FAULT\n", 60005);
-    assert(!c.fault[0] && !c.armed && !c.origin_valid && !c.magnet);
-    c.origin_valid = true; c.steps_per_tile = 20;
+    assert(!c.fault[0] && !c.armed && !c.motor.referenced && !c.magnet);
+    c.motor.referenced = true;
     cmd(&c, "IDLE\n", 60006);
-    assert(c.origin_valid && !c.armed && !c.magnet);
+    assert(!c.motor.referenced && !c.armed && !c.magnet);
 }
 int main(void) {
     test_board(); test_scan_covers_all_64_squares();

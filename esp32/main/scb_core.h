@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include "scb/sensor_matrix.h"
 #include "scb/led_grid.h"
+#include "scb/motor_control.h"
 
 #define SCB_LINE_CAPACITY 128U
 typedef struct {
@@ -15,7 +16,6 @@ typedef struct {
     void *ctx;
     bool (*write)(void *, unsigned pin, bool high);
     bool (*read)(void *, unsigned pin);
-    bool (*pulse)(void *, unsigned pin); /* One HIGH/LOW pulse, >=5 us HIGH. */
     bool (*show_leds)(void *, const ScbLedGrid *);
     void (*emit)(void *, const char *line); /* Whole newline-terminated frames. */
     bool (*stats)(void *, ScbPlatformStats *); /* Optional, platform measurements. */
@@ -37,13 +37,18 @@ typedef struct {
     int64_t row_ready_at;
     int64_t frame_started_at, last_frame_at, debounce_started_at;
     unsigned scan_frames, frame_us, max_frame_us, scan_misses, debounce_us;
-    bool armed, moving, magnet, origin_valid, magnet_wanted;
+    bool armed, moving, magnet;
+    ScbMotor motor; /* Sole owner of STEP/DIR/ENABLE; no legacy pulse engine. */
+    ScbMotorConfig motor_config;
+    unsigned calibration_fields, microsteps;
+    double square_pitch[2], square_offset[2]; /* Raw MCU square frame -> mechanical mm. */
+    unsigned pickup_us, release_us; /* Explicit measurements; no mechanical defaults. */
+    int64_t motor_enabled_at;
     char fault[20]; /* Latched until an explicit safe CLEAR_FAULT command. */
     bool snapshot_pending;
     unsigned snapshot_id, snapshot_after;
-    unsigned steps_per_tile, move_id, ignore_frames;
-    int x, y, target_x, target_y;
-    int64_t last_ping, next_step_at, move_started, magnet_started;
+    unsigned move_id, ignore_frames;
+    int64_t last_ping, move_started, magnet_started;
     char input[SCB_LINE_CAPACITY];
     size_t input_len;
     bool discard_line;

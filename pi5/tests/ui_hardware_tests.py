@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 from board_game import expected_occupancy
@@ -62,6 +63,17 @@ class HardwareFlowTests(unittest.TestCase):
         self.store.db.executescript("INSERT INTO players(name) VALUES('White'); INSERT INTO players(name) VALUES('Black');")
         self.link = Mcu()
         self.core = UiCore(self.store, link_factory=lambda _: self.link, automatic_motion=True)
+        # Software-only integration fixture: exercise the existing post-readiness
+        # DONE/snapshot/fault workflow. Production readiness stays closed; the new
+        # automated_movement_tests separately verify that real gate cannot be bypassed.
+        original_readiness = self.core.automatic_movement_readiness
+        def verified_fixture():
+            result = original_readiness()
+            result.update(ready=True)
+            return result
+        readiness_patch = patch.object(self.core, "automatic_movement_readiness", side_effect=verified_fixture)
+        readiness_patch.start()
+        self.addCleanup(readiness_patch.stop)
         self.core.link = self.link
         self.core.last_ports = self.core.last_poll = self.core.now()
         self.s = self.core.session
@@ -92,6 +104,7 @@ class HardwareFlowTests(unittest.TestCase):
 
     def computer_turn(self):
         self.start("pvc")
+        self.s.set_automated_movement(True)
         self.s.maybe_search = lambda **_: None
         self.s.on_board(expected_occupancy(self.s.game.fen(), "e2e4"))
         self.s.commit("e2e4", explicit=True)

@@ -58,6 +58,7 @@ class GameSession:
         self.legal_source = ""
         self.legal_destinations = []
         self.ambiguous = False
+        self.automated_movement = False
         self.motion_active = False
         self.motion_move = ""
         self.feedback_command = "LED_CLEAR"
@@ -184,7 +185,7 @@ class GameSession:
 
     def prepare(self, mode, white_id, black_id, human, minutes, guidance=None,
                 coach_white=None, coach_black=None, *, starting_position="traditional", fen=None,
-                guidance_white=None, guidance_black=None, guidance_human=None):
+                guidance_white=None, guidance_black=None, guidance_human=None, automated_movement=False):
         # 检查设置和玩家，准备开局；这里只准备，不创建对局记录。
         if self.active or self.paused:
             raise ValueError("End the current game before preparing another")
@@ -193,6 +194,8 @@ class GameSession:
         if any(value is not None and not isinstance(value, bool)
                for value in (guidance, guidance_white, guidance_black, guidance_human)):
             raise ValueError("Guidance must be on or off")
+        if not isinstance(automated_movement, bool) or (automated_movement and mode != "pvc"):
+            raise ValueError("Automated Movement is an ON/OFF preference for Vs computer only")
         if mode == "coach" and (not isinstance(coach_white, bool) or not isinstance(coach_black, bool)):
             raise ValueError("White and Black must each choose AI coaching ON or OFF")
         if mode == "pvc":
@@ -228,6 +231,7 @@ class GameSession:
                                    "b": bool(guidance) if guidance_black is None else guidance_black}
         elif mode == "pvc":
             self.guidance_sides[human] = bool(guidance_human)
+        self.automated_movement = automated_movement if mode == "pvc" else False
         self.motion_active, self.motion_move = False, ""
         self.feedback_command = "LED_CLEAR"
         self._reset_guidance()
@@ -356,6 +360,14 @@ class GameSession:
         else:
             self._observe_guidance()
         self.maybe_search()
+
+    def set_automated_movement(self, enabled):
+        """Preference only: never schedules a motor operation or changes gameplay."""
+        if self.mode != "pvc" or not isinstance(enabled, bool):
+            raise ValueError("Automated Movement is an ON/OFF preference for Vs computer only")
+        if self.motion_active:
+            raise ValueError("Wait for the physical movement to finish before changing this setting")
+        self.automated_movement = enabled
 
     def set_coaching(self, side, enabled):
         # 两个玩家独立决定；关闭一方不会改变另一方的选择。
@@ -700,6 +712,7 @@ class GameSession:
                 "guidance_white": self.guidance_sides["w"], "guidance_black": self.guidance_sides["b"],
                 "guidance_human": self.mode == "pvc" and self.guidance_sides[self.human], "human": self.human,
                 "legal_source": self.legal_source,
+                "automated_movement": self.automated_movement,
                 "motion_active": self.motion_active, "motion_move": self.motion_move,
                 "coach_white": self.coaching["w"], "coach_black": self.coaching["b"],
                 "coaching_enabled": self.mode == "coach" and self.game is not None and self.coaching[self.game.fen().split()[1]],

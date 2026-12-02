@@ -34,6 +34,17 @@ MUX(A2,A1,A0)=000 [GPIO10,9,8=000] | INPUTS(DIG_OUT1..8)=00000001 | OCCUPY=h1 | 
 - Automatic SENSOR reports include occupied and changed rows, including the row where the last magnet was removed. They are coalesced to at most five snapshots per second, with up to eight row lines per snapshot. This limits debug traffic, not the nominal 100 Hz full-board scanning schedule. SCAN bypasses the trace throttle and reports all eight rows from the latest accepted snapshot, including empty rows. INPUTS shows captured electrical levels; OCCUPY follows the selected polarity.
 - `frame` identifies the accepted scan frame. It is not a square number. A logical `h1` result does not by itself mean physical top-right; the user observed it at physical lower-left. See the orientation procedure in the test guide.
 
+## Current motion integration
+
+The transport, sensor and LED formats below are unchanged. Motion-only behavior
+has advanced: the main controller now uses the existing CoreXY component.
+Legacy SET_STEPS/ORIGIN/JOG reject with USE_COREXY_CALIBRATION; GOTO/MOVE reject
+with PATH_UNVERIFIED. STATUS keeps its shape, but `steps=0` is no longer a
+per-square calibration declaration. The historical motion rows below are not
+instructions for the new main controller. See [CoreXY integration](COREXY_INTEGRATION.md)
+for MOTOR_* calibration/status and explicitly authorized engineering commands,
+reference invalidation and timing policies. No automatic piece transport is enabled.
+
 ## Commands
 
 | Request | Behavior |

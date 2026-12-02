@@ -13,11 +13,15 @@ add_library(scb_board_logic STATIC
 )
 target_include_directories(scb_board_logic PUBLIC "${SCB_ESP_ROOT}/components/board_logic/include")
 target_compile_options(scb_board_logic PRIVATE -Wall -Wextra -Werror)
-add_executable(esp32_core_tests esp32_core_tests.c "${SCB_ESP_ROOT}/main/scb_core.c")
-target_include_directories(esp32_core_tests PRIVATE "${SCB_ESP_ROOT}/main")
+add_executable(esp32_core_tests esp32_core_tests.c "${SCB_ESP_ROOT}/main/scb_core.c"
+    "${SCB_ESP_ROOT}/components/motor_control/src/motor_control.c")
+target_include_directories(esp32_core_tests PRIVATE "${SCB_ESP_ROOT}/main" "${SCB_ESP_ROOT}/components/motor_control/include")
 target_compile_definitions(esp32_core_tests PRIVATE _POSIX_C_SOURCE=200809L)
 target_compile_options(esp32_core_tests PRIVATE -Wall -Wextra -Werror -UNDEBUG)
 target_link_libraries(esp32_core_tests PRIVATE scb_board_logic)
+if(UNIX)
+    target_link_libraries(esp32_core_tests PRIVATE m)
+endif()
 set_target_properties(esp32_core_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME esp32_core_tests COMMAND esp32_core_tests)
 

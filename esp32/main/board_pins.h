@@ -63,10 +63,9 @@
 #define SCB_LINK_TIMEOUT_US 2000000LL
 #define SCB_MAGNET_MAX_US 5000000LL
 #define SCB_MOVE_TIMEOUT_US 30000000LL
-#define SCB_STEP_INTERVAL_US 10000U
-#define SCB_STEP_HIGH_US 5U
-#define SCB_MAGNET_SETTLE_US 100000U
-#define SCB_MAX_STEPS_PER_TILE 2000U
+/* Safety policy, not mechanical calibration: bounded manual-reference holding. */
+#define SCB_MOTOR_IDLE_HOLD_US 5000000LL
+#define SCB_MOTOR_CALIBRATION_FIELDS 127U
 #define SCB_MAX_JOG_STEPS 1000
 
 #endif
