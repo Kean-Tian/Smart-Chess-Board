@@ -61,6 +61,78 @@ class GameSession:
         self.motion_active = False
         self.motion_move = ""
         self.feedback_command = "LED_CLEAR"
+        # Private occupancy evidence; never used to accept a move or infer identity.
+        self._guide_position = None
+        self._guide_mask = self._guide_at = None
+        self._guide_candidate = ""
+        self._guide_uncertain = False
+
+    def _clear_guidance(self):
+        self.legal_source, self.legal_destinations = "", []
+        if self.feedback_command.startswith("GUIDE "):
+            self.feedback_command = "LED_CLEAR"
+
+    def _reset_guidance(self):
+        self._guide_position = None
+        self._guide_mask = self._guide_at = None
+        self._guide_candidate = ""
+        self._guide_uncertain = False
+        if self.guidance or self.feedback_command.startswith("GUIDE "):
+            self._clear_guidance()
+
+    def _cancel_guidance(self):
+        # Multiple lifts may be a capture: cancel visuals without setting restore/ambiguity.
+        self._guide_candidate = ""
+        self._guide_uncertain = True
+        if self.guidance or self.feedback_command.startswith("GUIDE "):
+            self._clear_guidance()
+
+    def _publish_guidance(self):
+        source = self._guide_candidate
+        if not self.guidance or not source or self.legal_source == source:
+            return
+        self.legal_source = source
+        self.legal_destinations = sorted({m[2:4] for m in self.game.legal_moves() if m[:2] == source})
+        mask = sum(1 << ((int(sq[1])-1)*8 + ord(sq[0])-97) for sq in self.legal_destinations)
+        self.feedback_command = f"GUIDE {mask:016X}"
+
+    def _observe_guidance(self):
+        # Keep evidence even with Guidance OFF so an explicit ON mid-lift can be safe.
+        # These fields have no effect on validation, pending moves, records or clocks.
+        if (not self.active or self.paused or self.motion_active or self.mode != "pvp" or
+                not self.fresh() or self.restore or self.ambiguous or self.pending or self.promotions):
+            self._reset_guidance()
+            return
+        fen = self.game.fen()
+        position = (self.generation, fen)
+        if position != self._guide_position:
+            self._reset_guidance()
+            self._guide_position = position
+        board = fen_board(fen)
+        expected = occupancy(board)
+        continuous = self._guide_at is not None and self.now() - self._guide_at < 2.0
+        if self.mask == expected:
+            if self.guidance:
+                self._clear_guidance()  # Never clears a MARK on a normal matching SCAN.
+            self._guide_candidate = ""
+            self._guide_uncertain = False
+        else:
+            missing = expected & ~self.mask
+            single = missing and not (missing & (missing - 1)) and not (self.mask & ~expected)
+            source = ""
+            if single:
+                index = missing.bit_length() - 1
+                piece = board[index]
+                if piece.isupper() == (fen.split()[1] == "w"):
+                    source = chr(97 + index % 8) + str(index // 8 + 1)
+            if (source and not self._guide_uncertain and continuous and
+                    (self._guide_mask == expected or
+                     (self._guide_mask == self.mask and self._guide_candidate == source))):
+                self._guide_candidate = source
+                self._publish_guidance()
+            else:
+                self._cancel_guidance()
+        self._guide_mask, self._guide_at = self.mask, self.board_at
 
     def fresh(self):
         # 只有连接正常且两秒内收到棋盘数据，才把占用当作可用实况。
@@ -91,6 +163,7 @@ class GameSession:
     def connection(self, connected):
         self.connected = connected
         if not connected:
+            self._reset_guidance()
             self.ready = self.verified = False
             self.board_at = None
             if self.active and not self.paused:
@@ -135,6 +208,7 @@ class GameSession:
         self.guidance = mode == "pvp" and bool(guidance)
         self.motion_active, self.motion_move = False, ""
         self.feedback_command = "LED_CLEAR"
+        self._reset_guidance()
         self.coaching = {"w": coach_white is True, "b": coach_black is True} if mode == "coach" else {"w": False, "b": False}
         self.legal_source, self.legal_destinations, self.ambiguous = "", [], False
         self.white, self.black = white, black
@@ -174,6 +248,7 @@ class GameSession:
         self.last_tick = self.now()
         self.message = status or ("White" if self.game.fen().split()[1] == "w" else "Black") + " to move. Play on the physical board."
         self.committed_generation = self.board_generation
+        self._observe_guidance()
         self.maybe_search()
 
     def on_board(self, mask):
@@ -188,6 +263,7 @@ class GameSession:
         self.board_at = self.now()
         self.board_generation += 1
         if self.motion_active:
+            self._reset_guidance()
             return  # 运动中的传感器变化只作实况，不作为玩家走法提交。
         if not self.active:
             if self.ready and mask != occupancy(fen_board(self.initial_fen)):
@@ -205,6 +281,7 @@ class GameSession:
                 self.message = "Board synchronized."
         elif self.pending and not self.paused:
             self.commit(self.pending)
+        self._observe_guidance()
 
     def event(self, payload):
         if not self.active or self.paused or self.motion_active or self.committed_generation == self.board_generation:
@@ -214,6 +291,7 @@ class GameSession:
         if payload.startswith("MOVE "):
             self.commit(payload.split()[1])
         elif payload.startswith("AMBIGUOUS"):
+            self._cancel_guidance()
             self.ambiguous = True
             self.pending = None
             self.legal_source, self.legal_destinations = "", []
@@ -221,12 +299,14 @@ class GameSession:
         elif payload.startswith("LIFT"):
             parts = payload.split()
             source = parts[1] if len(parts) == 2 else ""
-            if self.guidance and not self.restore and len(source) == 2:
-                self.legal_source = source
-                self.legal_destinations = sorted({m[2:4] for m in self.game.legal_moves() if m[:2] == source})
-                mask = sum(1 << ((int(sq[1])-1)*8 + ord(sq[0])-97) for sq in self.legal_destinations)
-                self.feedback_command = f"GUIDE {mask:016X}"
+            if self.guidance:
+                if self.fresh() and source and source == self._guide_candidate:
+                    self._publish_guidance()  # BOARD already handled the same debounced lift.
+                elif self._guide_candidate or not self.synchronized():
+                    self._cancel_guidance()
             self.message = "Piece lifted. Complete the move on the board."
+        elif payload.startswith("WAIT PLACE"):
+            self._cancel_guidance()
 
     def set_guidance(self, enabled):
         # 开关只控制建议，不影响棋规检查或电脑对手。
@@ -239,8 +319,10 @@ class GameSession:
         self.legal_source, self.legal_destinations = "", []
         if not enabled and self.search_role == "hint":
             self.search_key = None  # 关闭后，不再采用已经排队的提示结果。
-        if not enabled and self.feedback_command.startswith("GUIDE "):
-            self.feedback_command = "LED_CLEAR"
+        if not enabled:
+            self._reset_guidance()
+        else:
+            self._observe_guidance()
         self.maybe_search()
 
     def set_coaching(self, side, enabled):
@@ -295,6 +377,7 @@ class GameSession:
                 not action or move != action["move"] or not action["automatic_eligible"] or
                 move not in self.game.legal_moves()):
             raise ValueError("Automatic motion requires a validated simple computer move and a synchronized board")
+        self._reset_guidance()
         self.motion_active, self.motion_move = True, move
         self.feedback_command = "LED_CLEAR"
         self.message = "Automatic motion in progress. Human moves are blocked."
@@ -322,6 +405,7 @@ class GameSession:
         if self.ambiguous and not explicit:
             self.message = "Confirm the intended move before continuing."
             return False
+        self._reset_guidance()
         legal = self.game.legal_moves()
         choices = [m for m in legal if m == move or (len(move) == 4 and m[:4] == move)]
         if not choices:
@@ -387,6 +471,7 @@ class GameSession:
             self.active = self.ready = self.verified = False
             self.feedback_command = "LED_CLEAR"
         self.last_tick = accepted_at
+        self._observe_guidance()
         self.maybe_search()
         return True
 
@@ -404,6 +489,7 @@ class GameSession:
         # 停止游戏计时并保存状态；传感器通信仍继续。
         if not self.active:
             raise ValueError("There is no active game")
+        self._reset_guidance()
         if not self.paused:
             self.paused = True
             self.store.checkpoint(self.game_id, self.clock_values(), "paused", reason)
@@ -423,6 +509,7 @@ class GameSession:
         self.restore = self.ambiguous = False
         self.last_tick = self.now()
         self.message = "Game resumed."
+        self._observe_guidance()
         self.maybe_search()
 
     def end(self, result="*"):
@@ -440,6 +527,7 @@ class GameSession:
         self.pending = None
         self.promotions = []
         self.feedback_command = "LED_CLEAR"
+        self._reset_guidance()
 
     def _search_move(self, fen, legal, history, initial_fen=None):
         if self.engine is None:
@@ -585,6 +673,7 @@ class GameSession:
                 "moves": self.game.move_history[-8:] if self.game else []}
 
     def close(self):
+        self._reset_guidance()
         if self.active:
             self.tick_clock_only()
             self.store.checkpoint(self.game_id, self.clock_values(), "interrupted", "UI service stopped")

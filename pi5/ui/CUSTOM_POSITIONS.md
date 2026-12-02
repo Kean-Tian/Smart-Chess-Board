@@ -84,6 +84,8 @@ Use your explicitly configured database path instead if applicable. Do not repla
 
 ## Add another preset / reuse for future isolated diagnostics
 
+Users can now create persistent positions directly with **Save as Preset → My Presets**, including Rename and confirmed Delete, without modifying code. See [User-saved presets](USER_SAVED_PRESETS.md). The following source-catalog instructions are only for developers adding a built-in preset; built-ins remain read-only in the UI.
+
 Add a dictionary to `PRESETS` in `pi5/app/position_presets.py` with a unique stable `id`, readable `name`, `description` and complete orthodox `fen`. Validate it using `validate_position(fen)` and add a catalog/software test. The native Presets page reads the catalog from the existing service and paginates four entries per page; no game-logic or preset-specific UI branch is needed. Restart the application after updating its catalog. Presets are data, not pre-created game records or expected-output scripts.
 
 Future diagnostic code can instantiate **the same** `GameSession` with a `GameStore` in its own isolated directory/database, then call `prepare(..., starting_position="custom", fen=preset_fen)` and the existing physical verification/start workflow. Such sessions must not point at the production library; isolation keeps their records out of real statistics/history. `validate_position(fen)` is a read-only native initialization helper. No new Illegal Move Test or TIDR demo was implemented here.

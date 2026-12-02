@@ -27,7 +27,8 @@ typedef enum {
     A_LED_OPEN, A_LED_START, A_LED_PAUSE, A_LED_RESUME, A_LED_STOP, A_LED_RESTART,
     A_LED_COLOR, A_LED_SQUARE, A_LED_CLEAR, A_LED_PATTERN,
     A_POSITION_KIND, A_CUSTOM_PIECE, A_CUSTOM_SQUARE, A_CUSTOM_CLEAR, A_CUSTOM_STANDARD,
-    A_CUSTOM_TURN, A_CUSTOM_VALIDATE, A_PRESET_LOAD, A_FEN_APPLY, A_ADVANCED_APPLY, A_CUSTOM_CASTLE, A_CUSTOM_PAGE
+    A_CUSTOM_TURN, A_CUSTOM_VALIDATE, A_PRESET_LOAD, A_FEN_APPLY, A_ADVANCED_APPLY, A_CUSTOM_CASTLE, A_CUSTOM_PAGE,
+    A_PRESET_SAVE, A_PRESET_SECTION, A_PRESET_RENAME, A_PRESET_DELETE, A_PRESET_SUBMIT, A_PRESET_CANCEL
 } Action;
 typedef struct {
     lv_obj_t *obj;
@@ -80,6 +81,11 @@ static struct {
     uint64_t displayed_mask;
     unsigned revision;
     int piece, preset_offset, required_offset;
+    int preset_section, preset_dialog;
+    unsigned preset_request_id;
+    bool save_after_validate, preset_loading, preset_pending;
+    char preset_target[48];
+    lv_obj_t *preset_error, *preset_submit, *preset_cancel;
     char fen[201], import_fen[201], cells[64], side, rights[8], ep[4], half[16], full[16], message[256];
     lv_obj_t *half_input, *full_input, *ep_input, *keyboard;
     int castle_bits;
@@ -89,6 +95,11 @@ static void position_action(Hit hit);
 static void position_reply(void);
 static void custom_editor(void);
 static void preset_positions(void);
+static void preset_request_list(void);
+static void preset_dialog(bool rename, int index);
+static void preset_delete_dialog(int index);
+static void preset_reply(void);
+static void preset_action(Hit hit);
 static void fen_import(void);
 static void position_advanced(void);
 static void required_pieces(void);
@@ -625,6 +636,7 @@ static void diagnostics(void) {
 }
 #include "led_test_ui.inc"
 #include "custom_position_ui.inc"
+#include "user_preset_ui.inc"
 
 static void coaching_page(void) {
     shell("AI coaching", "Optional online advice / each player decides independently.");
@@ -826,16 +838,16 @@ static void refresh_live(void) {
         char mask[20]; ui_json_text(&bridge,bridge.state,"$.board",mask,sizeof(mask));
         if(position.displayed_known!=known || position.displayed_mask!=strtoull(mask,NULL,16)) required_pieces();
     }
-    if(current == UI_POSITION_PRESETS && hit_count==4 && service_online()) {
-        char preset_id[80];
-        if(ui_json_text(&bridge,bridge.state,"$.position_presets[0].id",preset_id,sizeof(preset_id))) preset_positions();
-    }
     if(current == UI_CUSTOM_EDITOR) {
         disable(scan_button,!online || !board_connected || state_flag("$.usb_busy"));
         char sensor_status[96];
         custom_sensor_refresh(sensor_status, sizeof(sensor_status));
         snprintf(message, sizeof(message), "%s\n%s", sensor_status,
                  position.message[0] ? position.message : "Sensors check presence, not piece type/color.");
+    }
+    if(current == UI_POSITION_PRESETS) {
+        char storage_error[512];ui_json_text(&bridge,bridge.presets,"$.storage_error",storage_error,sizeof(storage_error));
+        snprintf(message,sizeof(message),"%s",storage_error[0] ? storage_error:position.message);
     }
     if(current == UI_BOARD_SETUP) {
         /* 新鲜占用匹配且人工确认后才启用 Start，后台还会再次检查。 */
@@ -1084,6 +1096,9 @@ static void click(lv_event_t *event) {
             else config.white = selected;
             config.pick_side = -1;
             scb_ui_show(UI_SETUP); break;
+        case A_PRESET_SAVE: case A_PRESET_SECTION: case A_PRESET_RENAME: case A_PRESET_DELETE:
+        case A_PRESET_SUBMIT: case A_PRESET_CANCEL:
+            preset_action(hit); break;
         case A_POSITION_KIND: case A_CUSTOM_PIECE: case A_CUSTOM_SQUARE: case A_CUSTOM_CLEAR:
         case A_CUSTOM_STANDARD: case A_CUSTOM_TURN: case A_CUSTOM_VALIDATE: case A_PRESET_LOAD:
         case A_FEN_APPLY: case A_ADVANCED_APPLY: case A_CUSTOM_CASTLE: case A_CUSTOM_PAGE:
@@ -1236,7 +1251,12 @@ void scb_ui_show(UiScreen screen) {
         /* Disconnected/error mode has no sequence timer. Allow access to Sensor
          * Test for reconnection; backend ownership still blocks gameplay. */
     }
+    bool entering_presets=screen==UI_POSITION_PRESETS && current!=screen;
+    position.preset_dialog=0;
+    position.preset_pending=false;
+    position.preset_error=position.preset_submit=position.preset_cancel=NULL;
     current = screen;
+    if(entering_presets) preset_request_list();
     switch(screen) {
         case UI_HOME: home(); break;
         case UI_SETUP: setup(); break;
@@ -1310,13 +1330,14 @@ void scb_ui_preview_feedback(UiScreen screen, int state) {
     scb_ui_show(screen);
 }
 void scb_ui_text_input(const char *value) {
-    if((current == UI_PLAYER_EDITOR || current == UI_MOVE_EDITOR || current == UI_FEN_IMPORT || current == UI_POSITION_ADVANCED) && name_input) lv_textarea_add_text(name_input, value);
+    if((position.preset_dialog==1 || position.preset_dialog==2 || current == UI_PLAYER_EDITOR || current == UI_MOVE_EDITOR || current == UI_FEN_IMPORT || current == UI_POSITION_ADVANCED) && name_input) lv_textarea_add_text(name_input, value);
 }
 void scb_ui_backspace(void) {
-    if((current == UI_PLAYER_EDITOR || current == UI_MOVE_EDITOR || current == UI_FEN_IMPORT || current == UI_POSITION_ADVANCED) && name_input) lv_textarea_delete_char(name_input);
+    if((position.preset_dialog==1 || position.preset_dialog==2 || current == UI_PLAYER_EDITOR || current == UI_MOVE_EDITOR || current == UI_FEN_IMPORT || current == UI_POSITION_ADVANCED) && name_input) lv_textarea_delete_char(name_input);
 }
 void scb_ui_submit(void) {
-    if(current == UI_FEN_IMPORT) position_action((Hit){.action=A_FEN_APPLY});
+    if(position.preset_dialog) preset_action((Hit){.action=A_PRESET_SUBMIT});
+    else if(current == UI_FEN_IMPORT) position_action((Hit){.action=A_FEN_APPLY});
     else if(current == UI_POSITION_ADVANCED) position_action((Hit){.action=A_ADVANCED_APPLY});
     else save_player();
 }
@@ -1324,6 +1345,12 @@ void scb_ui_tick(void) {
     /* 主循环反复调用：收后台消息，按结果跳转并更新实时显示。 */
     last_changes = ui_bridge_poll(&bridge, lv_tick_get());
     if(last_changes & SCB_BRIDGE_POSITION) position_reply();
+    if(last_changes & SCB_BRIDGE_PRESETS) preset_reply();
+    if(position.preset_pending && !service_online()) {
+        position.preset_pending=false;
+        disable(position.preset_submit,true);disable(position.preset_cancel,false);
+        label_value(position.preset_error,"Connection lost. Changes may have been saved. Cancel and reopen My Presets before retrying.");
+    }
     if(led_pending_screen >= 0) {
         char phase[32];
         ui_json_text(&bridge, bridge.state, "$.led_diagnostics.phase", phase, sizeof(phase));
@@ -1720,12 +1747,48 @@ static bool feedback_test_stage(const char *value) {
     fputs(value,file);
     return fclose(file)==0;
 }
+static bool wait_preset_ui(int dialog, bool library) {
+    uint32_t began=lv_tick_get();
+    while(lv_tick_get()-began<5000) {
+        scb_ui_tick();lv_timer_handler();
+        if(position.preset_dialog==dialog && !position.preset_pending &&
+           (!library || (current==UI_POSITION_PRESETS && !position.preset_loading &&
+             ui_json_int(&bridge,bridge.presets,"$.request_id",-1)==(int64_t)position.preset_request_id &&
+             ui_json_int(&bridge,bridge.presets,"$.success",0)))) {
+            lv_refr_now(NULL);
+            return label_bounds(root());
+        }
+        struct timespec delay={0,5000000};nanosleep(&delay,NULL);
+    }
+    fprintf(stderr,"Preset UI timeout: dialog=%d state=%s\n",position.preset_dialog,bridge.presets);
+    return false;
+}
 bool scb_ui_custom_service_test(void) {
     if(!wait_json(bridge.state,"$.type","state") || position.custom || !press("new-game")) return false;
     if(!press("position-custom") || current!=UI_CUSTOM_EDITOR || !press("custom-presets")) return false;
-    if(!press_action(A_PRESET_LOAD,1) || current!=UI_CUSTOM_EDITOR) return false;
+    if(!wait_json(bridge.presets,"$.section","builtin") || !press_action(A_PRESET_LOAD,1) || current!=UI_CUSTOM_EDITOR) return false;
     const char *knight="K6k/8/8/8/8/8/P7/6N1 w - - 0 1";
     if(strcmp(position.fen,knight)) return false;
+    // Save before connecting the PTY board: neither occupancy nor a game is needed.
+    if(state_flag("$.board_connected") || !press("custom-save-preset") || !wait_preset_ui(1,false)) return false;
+    lv_textarea_set_text(name_input,"Saved Knight");
+    if(!press("preset-submit") || !wait_preset_ui(0,false) || current!=UI_CUSTOM_EDITOR ||
+       !strstr(position.message,"Preset saved") || state_flag("$.board_connected")) return false;
+    if(!press("custom-presets") || !wait_preset_ui(0,true)) return false;
+    for(unsigned i=0;i<hit_count;++i) if(hits[i].action==A_PRESET_RENAME || hits[i].action==A_PRESET_DELETE) return false;
+    if(!press("presets-user") || !wait_preset_ui(0,true) || ui_json_int(&bridge,bridge.presets,"$.total",0)!=1) return false;
+    if(!press_action(A_PRESET_RENAME,0) || !wait_preset_ui(2,false)) return false;
+    lv_textarea_set_text(name_input,"Renamed Knight");
+    if(!press("preset-submit") || !wait_preset_ui(0,true)) return false;
+    if(!press_action(A_PRESET_DELETE,0) || !wait_preset_ui(3,false) || !press("preset-cancel")) return false;
+    if(!press_action(A_PRESET_LOAD,0) || strcmp(position.fen,knight)) return false;
+    // Editing a loaded preset and Save as Preset always creates a new entry.
+    if(!press("custom-black") || !press("custom-save-preset") || !wait_preset_ui(1,false)) return false;
+    lv_textarea_set_text(name_input,"Black Practice");
+    if(!press("preset-submit") || !wait_preset_ui(0,false) || !press("custom-presets") || !wait_preset_ui(0,true)) return false;
+    if(ui_json_int(&bridge,bridge.presets,"$.total",0)!=2 || !press_action(A_PRESET_DELETE,1) || !wait_preset_ui(3,false)) return false;
+    if(!press("preset-submit") || !wait_preset_ui(0,true) || ui_json_int(&bridge,bridge.presets,"$.total",0)!=1) return false;
+    if(!press_action(A_PRESET_LOAD,0) || strcmp(position.fen,knight)) return false;
     char port[512];
     if(!getenv("SCB_SERIAL_PORT") || !ui_json_quote(&bridge,getenv("SCB_SERIAL_PORT"),port,sizeof(port)) ||
        !command("{\"cmd\":\"connect\",\"port\":%s}",port) || !wait_json(bridge.state,"$.board_known","1") ||
@@ -1763,7 +1826,13 @@ bool scb_ui_custom_service_test(void) {
     lv_textarea_set_text(name_input,knight);
     if(!press("fen-apply") || !wait_json(bridge.position,"$.valid","1")) return false;
     scb_ui_tick();
-    if(current!=UI_CUSTOM_EDITOR || !position.valid || !press("custom-continue")) return false;
+    if(current!=UI_CUSTOM_EDITOR || !position.valid || !press("custom-save-preset") || !wait_preset_ui(1,false)) return false;
+    lv_textarea_set_text(name_input,"Imported Practice");
+    if(!press("preset-submit") || !wait_preset_ui(0,false) || !press("custom-save-preset") || !wait_preset_ui(1,false)) return false;
+    lv_textarea_set_text(name_input,"Renamed Knight");
+    if(!press("preset-submit") || !wait_json(bridge.presets,"$.success","0") || position.preset_dialog!=1) return false;
+    if(!strstr(lv_label_get_text(position.preset_error),"already exists") || !press("preset-cancel")) return false;
+    if(!press("custom-continue")) return false;
     // wait_json may find the previous valid reply; wait for the actual route.
     uint32_t began=lv_tick_get();
     while(current!=UI_SETUP && lv_tick_get()-began<3000) { scb_ui_tick(); struct timespec d={0,5000000}; nanosleep(&d,NULL); }

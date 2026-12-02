@@ -174,3 +174,9 @@ Custom editing and setup compare current target occupancy with fresh sensor repo
 ### Standard board coordinates
 
 All UI boards use a1 at bottom-left, h1 at bottom-right, a8 at top-left and h8 at top-right. The UI service wraps its real USB link with `board_coordinates.BoardCoordinateLink`: legacy MCU row numbers are reversed once on input and square-bearing LED/motion commands are reversed on output. Sensor detections keep their physical screen cells. FEN, game rules and saved positions retain standard chess coordinates. Direct `scb_link.py` console output continues to show raw MCU numbering. Deploy the Python adapter and UI together; updating only the UI would misalign sensing and targets. No firmware change is required.
+
+## My Presets
+
+In **New game → Custom Mode**, **Save as Preset** validates the current position, opens a touchscreen naming dialog and returns to the editor with a save confirmation. No board connection, game start or Internet is required. **Presets** now has **Built-in Presets** (read-only) and **My Presets** (Load / Rename / Delete with confirmation). Saving always creates a new uniquely named preset; it never overwrites another entry. All six FEN fields are retained, and starting a game still requires normal physical verification.
+
+User positions live beside the selected game database in `position_presets.json` (normally `~/.local/share/scb/position_presets.json`), outside tracked source. No game-database migration is needed. Advanced remains an optional page, closed by default. See [USER_SAVED_PRESETS.md](USER_SAVED_PRESETS.md) for parameter meanings, persistence/error handling, touchscreen operation, update commands and software results.

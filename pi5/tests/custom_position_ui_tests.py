@@ -14,6 +14,7 @@ from ui_service_tests import EmulatedMcu
 from board_coordinates import rank_mask
 from game_store import GameStore
 from position_presets import PRESETS
+from user_position_presets import UserPositionPresets
 from board_game import occupancy,fen_board,expected_occupancy
 PI=Path(__file__).resolve().parents[1]
 
@@ -61,6 +62,9 @@ class CustomUiTests(unittest.TestCase):
                     with closing(sqlite3.connect(db)) as con:
                         self.assertEqual(con.execute('SELECT initial_fen,status FROM games').fetchall(),[(fen,'completed')])
                         self.assertEqual(con.execute('SELECT uci FROM game_moves').fetchall(),[('g1f3',)])
+                    saved=UserPositionPresets(Path(temp)/'position_presets.json').page('user')
+                    self.assertEqual([p['name'] for p in saved['presets']],['Renamed Knight','Imported Practice'])
+                    self.assertTrue(all(p['fen']==fen for p in saved['presets']))
                     self.assertTrue(injected)
                     self.assertEqual(last_stage,'restore')
                     self.assertFalse(any(c.split()[0] in {'ARM','MOVE','GOTO','JOG','MAGNET'} for c in mcu.commands))

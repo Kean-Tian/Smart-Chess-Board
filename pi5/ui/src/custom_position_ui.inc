@@ -36,6 +36,7 @@ static void position_build(void) {
 static void position_dirty(void) {
     ++position.revision;
     position.valid=false;
+    position.save_after_validate=false;
     position.continue_after_validate=false;
     config.verified=false;
     snprintf(position.message,sizeof(position.message),"Position changed. Validate before continuing.");
@@ -61,8 +62,13 @@ static void position_reply(void) {
         position_load(fen);
         if(current==UI_FEN_IMPORT) { config.verified=false; if(service_online()) command("{\"cmd\":\"position_edit\"}"); }
         snprintf(position.message,sizeof(position.message),"Valid position.%s%.220s",status[0] ? " " : "",status);
+        if(position.save_after_validate && current==UI_CUSTOM_EDITOR) {
+            position.save_after_validate=false;
+            preset_dialog(false,-1);
+            return;
+        }
         if(position.continue_after_validate) { position.continue_after_validate=false; scb_ui_show(UI_SETUP); return; }
-    } else ui_json_text(&bridge,bridge.position,"$.error",position.message,sizeof(position.message));
+    } else { position.save_after_validate=false; ui_json_text(&bridge,bridge.position,"$.error",position.message,sizeof(position.message)); }
     if(current==UI_CUSTOM_EDITOR) label_value(status_label,position.message);
     if(current==UI_FEN_IMPORT && position.valid) scb_ui_show(UI_CUSTOM_EDITOR);
     else if(current==UI_FEN_IMPORT) label_value(form_error,position.message);
@@ -119,29 +125,15 @@ static void custom_editor(void) {
     button(root(),"Clear Board",32,986,208,60,false,"custom-clear",A_CUSTOM_CLEAR,0,NULL);
     button(root(),"Standard",256,986,208,60,false,"custom-standard",A_CUSTOM_STANDARD,0,NULL);
     button(root(),"Advanced",480,986,208,60,false,"custom-advanced",A_NAV,UI_POSITION_ADVANCED,"position-advanced");
-    button(root(),"Presets",32,1060,208,60,false,"custom-presets",A_NAV,UI_POSITION_PRESETS,"position-presets");
-    button(root(),"Import FEN",256,1060,208,60,false,"custom-fen",A_NAV,UI_FEN_IMPORT,"fen-import");
-    button(root(),"Validate",480,1060,208,60,false,"custom-validate",A_CUSTOM_VALIDATE,0,NULL);
+    lv_obj_t *presets=button(root(),"Presets",32,1060,152,60,false,"custom-presets",A_NAV,UI_POSITION_PRESETS,"position-presets");
+    lv_obj_t *import=button(root(),"Import FEN",200,1060,152,60,false,"custom-fen",A_NAV,UI_FEN_IMPORT,"fen-import");
+    lv_obj_t *validate=button(root(),"Validate",368,1060,152,60,false,"custom-validate",A_CUSTOM_VALIDATE,0,NULL);
+    lv_obj_t *save=button(root(),"Save as Preset",536,1060,152,60,false,"custom-save-preset",A_PRESET_SAVE,0,NULL);
+    lv_obj_t *controls[]={presets,import,validate,save};
+    for(int i=0;i<4;++i) lv_obj_set_style_text_font(controls[i],font(20),0);
     button(root(),"Continue to game settings",32,1136,656,64,true,"custom-continue",A_CUSTOM_VALIDATE,1,"setup");
     status_label=text(root(),position.message[0] ? position.message : "White/Black pieces shown above. Physical pieces are verified next.",32,1212,656,20,MUTED);
     lv_obj_set_height(status_label,54); lv_label_set_long_mode(status_label,LV_LABEL_LONG_DOT);
-}
-static void preset_positions(void) {
-    shell("Preset Positions", "Load a complete position, then edit it or continue.");
-    int count=0;
-    for(int i=0;i<64;++i) { char path[80]; snprintf(path,sizeof(path),"$.position_presets[%d].id",i); char id[80]; if(!ui_json_text(&bridge,bridge.state,path,id,sizeof(id))) break; ++count; }
-    if(position.preset_offset>=count) position.preset_offset=0;
-    for(int i=0;i<4 && i+position.preset_offset<count;++i) {
-        int index=i+position.preset_offset;
-        char path[80],name[100],desc[200];
-        snprintf(path,sizeof(path),"$.position_presets[%d].name",index); ui_json_text(&bridge,bridge.state,path,name,sizeof(name));
-        snprintf(path,sizeof(path),"$.position_presets[%d].description",index); ui_json_text(&bridge,bridge.state,path,desc,sizeof(desc));
-        lv_obj_t *b=button(root(),"",32,280+i*188,656,168,false,"preset-load",A_PRESET_LOAD,index,NULL);
-        text(b,name,20,18,616,28,INK); text(b,desc,20,76,616,24,MUTED);
-    }
-    if(!count) text(root(),"Connect to the local game service to load the preset library.",32,300,656,28,MUTED);
-    disable(button(root(),"Previous",32,1120,320,72,false,"preset-prev",A_CUSTOM_PAGE,-4,NULL),position.preset_offset==0);
-    disable(button(root(),"Next",368,1120,320,72,false,"preset-next",A_CUSTOM_PAGE,4,NULL),position.preset_offset+4>=count);
 }
 static void input_focus(lv_event_t *event) {
     name_input=lv_event_get_target(event);
@@ -235,10 +227,10 @@ static void position_action(Hit hit) {
             position_load("8/8/8/8/8/8/8/8 w - - 0 1"); position_dirty(); scb_ui_show(UI_CUSTOM_EDITOR); break;
         case A_CUSTOM_STANDARD: position_load(standard_position); position_dirty(); scb_ui_show(UI_CUSTOM_EDITOR); break;
         case A_CUSTOM_TURN: position.side=(char)hit.value; position_build(); position_dirty(); scb_ui_show(UI_CUSTOM_EDITOR); break;
-        case A_CUSTOM_VALIDATE: position_validate(hit.value!=0); break;
+        case A_CUSTOM_VALIDATE: position.save_after_validate=false; position_validate(hit.value!=0); break;
         case A_PRESET_LOAD: {
-            char path[80],fen[201]; snprintf(path,sizeof(path),"$.position_presets[%lld].fen",(long long)hit.value);
-            if(ui_json_text(&bridge,bridge.state,path,fen,sizeof(fen))) { position_load(fen); position_dirty(); scb_ui_show(UI_CUSTOM_EDITOR); }
+            char path[80],fen[201]; snprintf(path,sizeof(path),"$.presets[%lld].fen",(long long)hit.value);
+            if(!position.preset_loading && ui_json_text(&bridge,bridge.presets,path,fen,sizeof(fen))) { position_load(fen); position_dirty(); scb_ui_show(UI_CUSTOM_EDITOR); }
             break;
         }
         case A_FEN_APPLY: {
@@ -270,7 +262,7 @@ static void position_action(Hit hit) {
         }
         case A_CUSTOM_PAGE:
             if(current==UI_REQUIRED_PIECES) { position.required_offset+=(int)hit.value; scb_ui_show(UI_REQUIRED_PIECES); }
-            else { position.preset_offset+=(int)hit.value; scb_ui_show(UI_POSITION_PRESETS); }
+            else { position.preset_offset+=(int)hit.value; preset_request_list(); scb_ui_show(UI_POSITION_PRESETS); }
             break;
         default: break;
     }

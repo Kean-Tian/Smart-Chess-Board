@@ -25,6 +25,7 @@ from ui_game import GameSession
 from ui_hardware import execute_motion, reset_fault, stopped_status, fresh_snapshot
 from led_diagnostics import LedDiagnostics
 from position_presets import PRESETS, validate_position
+from user_position_presets import UserPositionPresets
 
 
 def socket_path():
@@ -50,8 +51,9 @@ def fields(frame):
 
 
 class UiCore:
-    def __init__(self, store, *, link_factory=None, session=None, now=time.monotonic, automatic_motion=None):
+    def __init__(self, store, *, link_factory=None, session=None, now=time.monotonic, automatic_motion=None, preset_store=None):
         self.store, self.now = store, now
+        self.presets = preset_store if preset_store is not None else UserPositionPresets(store.path.parent / "position_presets.json")
         self.session = session or GameSession(store, now=now)
         self.link_factory = link_factory or (lambda port: BoardCoordinateLink(ScbLink.open(port, exclusive=True)))
         self.link = None
@@ -135,6 +137,20 @@ class UiCore:
             return self.handle_led_diagnostic(request)
         if self.led_diagnostics.owned and cmd in {"prepare", "start", "resume", "execute_computer", "commit", "confirm_computer"}:
             raise ValueError("Exit LED diagnostics and wait for an acknowledged clear before gameplay")
+        if cmd in {"preset_list", "preset_save", "preset_rename", "preset_delete"}:
+            operation = cmd.removeprefix("preset_")
+            try:
+                if cmd == "preset_list":
+                    payload = self.presets.page(request.get("section", "builtin"), request.get("offset", 0))
+                elif cmd == "preset_save":
+                    payload = self.presets.save(request.get("name"), request.get("fen"))
+                elif cmd == "preset_rename":
+                    payload = self.presets.rename(request.get("id"), request.get("name"))
+                else:
+                    payload = self.presets.delete(request.get("id"), request.get("confirmed"))
+                return dict(type="presets", operation=operation, request_id=request.get("request_id"), success=True, **payload)
+            except (OSError, ValueError, RuntimeError) as exc:
+                return dict(type="presets", operation=operation, request_id=request.get("request_id"), success=False, error=str(exc))
         if cmd == "position_validate":
             try:
                 result = validate_position(request.get("fen"))

@@ -10,6 +10,7 @@ struct sqlite3_stmt;
 #define SCB_BRIDGE_REVIEW 4U
 #define SCB_BRIDGE_CONNECTION 8U
 #define SCB_BRIDGE_POSITION 16U
+#define SCB_BRIDGE_PRESETS 32U
 
 typedef struct {
     int fd;
@@ -18,7 +19,7 @@ typedef struct {
     char path[104], error[192];
     char incoming[32768], outgoing[8192];
     size_t incoming_size, outgoing_size;
-    char state[16384], history[8192], review[4096], position[2048];
+    char state[16384], history[8192], review[4096], position[2048], presets[8192];
     struct sqlite3 *json;
     struct sqlite3_stmt *extract;
 } UiBridge;
