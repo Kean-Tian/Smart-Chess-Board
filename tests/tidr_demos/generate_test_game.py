@@ -96,7 +96,7 @@ def verify(store, game_id, white, black, initial, positions, result):
 def generate(run, manifest, white_id=None, black_id=None):
     if manifest["purpose"] != "records":
         raise Blocked("Use a records-purpose run, not a write-failure database")
-    # Same cooperative ownership lock as run_demo_service; never stops an owner.
+    # Cooperative isolated test-run ownership lock; never stops an owner.
     lock_path = no_symlinks(run / "service.lock")
     with lock_path.open("a") as lock:
         try:
@@ -202,10 +202,7 @@ def main():
     print("Verified initial position and every move/position via production history()/review(), including reopen.")
     print(f"Test database: {manifest['database']}\nProvenance: {run / 'generated_games.jsonl'}")
     print("NOT a sensor-to-gameplay or complete TIDR #19 hardware PASS.")
-    print("On final Pi, manually launch the isolated real application:")
-    print(f"{shlex.quote(sys.executable)} -B {shlex.quote(str(BASE / 'run_demo_service.py'))} "
-          f"--run {shlex.quote(str(run))} --port /dev/ttyACM0 --operator-confirms-controller-stopped")
-    print(f"Paste its printed native UI command, then History -> game {game_id} -> Next/Previous.")
+    print("The standalone TA service launcher is retired. This fixture API is retained for software regression tests.")
     return 0
 
 

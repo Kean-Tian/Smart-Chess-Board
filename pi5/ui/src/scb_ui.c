@@ -55,7 +55,7 @@ static struct {
     /* 界面中的临时选择；真正的对局状态由 Python 后台确认。 */
     int mode, human, minutes, pick_side, port_index, history_offset, review_return;
     ScbPlayer white, black;
-    bool verified, show_hint, ending, review_pending, reconnecting, guidance;
+    bool verified, show_hint, ending, review_pending, reconnecting, guidance[2], human_guidance;
     int selected_square, coach[2], diagnostic_rotation;
     int64_t review_id, review_ply, review_total;
     char instruction_move[8];
@@ -68,7 +68,7 @@ static lv_obj_t *review_count, *review_move, *review_previous, *review_next, *co
 static lv_obj_t *piece_images[64], *sensor_tiles[64], *custom_tiles[64], *setup_tiles[64];
 static uint64_t setup_expected;
 static lv_obj_t *coaching_buttons[2], *coaching_text, *coaching_retry;
-static lv_obj_t *guidance_button, *scan_button, *sensor_detail, *sensor_timing, *computer_confirm;
+static lv_obj_t *guidance_buttons[3], *scan_button, *sensor_detail, *sensor_timing, *computer_confirm;
 static lv_obj_t *fault_reset_button, *automatic_button;
 static char local_notice[256], port_options[1600];
 static unsigned last_changes;
@@ -204,7 +204,8 @@ static void shell(const char *title, const char *subtitle) {
     check_button = start_button = verified_button = connection_button = NULL;
     port_dropdown = NULL;
     coaching_buttons[0] = coaching_buttons[1] = coaching_text = coaching_retry = NULL;
-    guidance_button = scan_button = sensor_detail = sensor_timing = computer_confirm = NULL;
+    for(int i = 0; i < 3; ++i) guidance_buttons[i] = NULL;
+    scan_button = sensor_detail = sensor_timing = computer_confirm = NULL;
     fault_reset_button = automatic_button = NULL;
     memset(sensor_tiles, 0, sizeof(sensor_tiles));
     memset(custom_tiles, 0, sizeof(custom_tiles));
@@ -310,10 +311,19 @@ static void setup(void) {
     for(int i = 0; i < 3; ++i)
         button(root(), times[i], 32+i*224, 904, 208, 88, config.minutes == minutes[i],
                i == 0 ? "clock-five" : i == 1 ? "clock-ten" : "clock-none", A_CLOCK, minutes[i], NULL);
-    if(config.mode == 0)
-        button(root(), config.guidance ? "Guidance: ON" : "Guidance: OFF", 32, 1010, 656, 64, false,
-               "setup-guidance", A_GUIDANCE, 0, NULL);
-    else if(config.mode == 2)
+    if(config.mode == 0) {
+        for(int i = 0; i < 2; ++i) {
+            char label[40];
+            snprintf(label, sizeof(label), "%s Guidance: %s", i ? "Black" : "White", config.guidance[i] ? "ON" : "OFF");
+            lv_obj_t *control = button(root(), label, 32+i*336, 1010, 320, 64, false,
+                                      i ? "setup-guidance-black" : "setup-guidance", A_GUIDANCE, i, NULL);
+            lv_obj_set_style_text_font(control, font(20), 0);
+        }
+    } else if(config.mode == 1) {
+        lv_obj_t *control = button(root(), config.human_guidance ? "Human Player Guidance: ON" : "Human Player Guidance: OFF",
+                                  32, 1010, 656, 64, false, "setup-guidance-human", A_GUIDANCE, 2, NULL);
+        lv_obj_set_style_text_font(control, font(24), 0);
+    } else if(config.mode == 2)
         text(root(), "Online AI advice is optional for each player.", 32, 1020, 656, 20, MUTED);
     status_label = text(root(), "", 32, 1084, 656, 20, RED);
     lv_obj_set_height(status_label, 36);
@@ -545,9 +555,17 @@ static void active_game(void) {
         }
         hint_button = button(root(), "AI coaching", 32, 940, 208, 80, false, "ai-coaching", A_NAV, UI_COACHING, "coaching");
         lv_obj_set_style_text_font(hint_button, font(24), 0);
-    } else if(strcmp(mode, "pvc")) {
-        guidance_button = button(info, "Guidance: OFF", 24, 248, 608, 48, false, "game-guidance", A_GUIDANCE, 0, NULL);
-        lv_obj_set_style_text_font(guidance_button, font(20), 0);
+    } else if(!strcmp(mode, "pvc")) {
+        guidance_buttons[2] = button(info, "Human Player Guidance: OFF", 24, 248, 608, 48, false,
+                                     "game-guidance-human", A_GUIDANCE, 2, NULL);
+        lv_obj_set_style_text_font(guidance_buttons[2], font(20), 0);
+    } else {
+        for(int i = 0; i < 2; ++i) {
+            guidance_buttons[i] = button(info, i ? "Black Guidance: OFF" : "White Guidance: OFF",
+                                         24+i*312, 248, 296, 48, false,
+                                         i ? "game-guidance-black" : "game-guidance", A_GUIDANCE, i, NULL);
+            lv_obj_set_style_text_font(guidance_buttons[i], font(20), 0);
+        }
         hint_button = button(root(), "Hint", 32, 940, 208, 80, false, "hint", A_HINT, 0, NULL);
     }
     if(!strcmp(mode, "pvc")) {
@@ -923,9 +941,12 @@ static void refresh_live(void) {
         disable(end_button, !active);
         disable(move_button, !active || paused || !known || state_flag("$.motion_busy"));
         button_value(pause_button, paused ? "Resume" : "Pause");
-        if(guidance_button) {
-            button_value(guidance_button, state_flag("$.guidance") ? "Guidance: ON" : "Guidance: OFF");
-            disable(guidance_button, !active);
+        for(int i = 0; i < 3; ++i) if(guidance_buttons[i]) {
+            const char *path = i == 2 ? "$.guidance_human" : i ? "$.guidance_black" : "$.guidance_white";
+            snprintf(value, sizeof(value), "%s Guidance: %s", i == 2 ? "Human Player" : i ? "Black" : "White",
+                     state_flag(path) ? "ON" : "OFF");
+            button_value(guidance_buttons[i], value);
+            disable(guidance_buttons[i], !active);
         }
         button_value(move_button, wanted[0] ? "Computer move / instructions" : "Confirm move");
     }
@@ -1124,8 +1145,8 @@ static void click(lv_event_t *event) {
             config.show_hint = config.mode == 2;
             char quoted_fen[450];
             if(!ui_json_quote(&bridge, position.fen, quoted_fen, sizeof(quoted_fen))) break;
-            if(command("{\"cmd\":\"prepare\",\"mode\":\"%s\",\"white_id\":%" PRId64 ",\"black_id\":%" PRId64 ",\"human\":\"%s\",\"minutes\":%d,\"guidance\":%s,\"coach_white\":%s,\"coach_black\":%s,\"starting_position\":\"%s\",\"fen\":%s}",
-                mode_codes[config.mode], config.white.id, config.black.id, config.human ? "b" : "w", config.minutes, config.mode == 0 && config.guidance ? "true" : "false",
+            if(command("{\"cmd\":\"prepare\",\"mode\":\"%s\",\"white_id\":%" PRId64 ",\"black_id\":%" PRId64 ",\"human\":\"%s\",\"minutes\":%d,\"guidance_white\":%s,\"guidance_black\":%s,\"guidance_human\":%s,\"coach_white\":%s,\"coach_black\":%s,\"starting_position\":\"%s\",\"fen\":%s}",
+                mode_codes[config.mode], config.white.id, config.black.id, config.human ? "b" : "w", config.minutes, config.guidance[0] ? "true" : "false", config.guidance[1] ? "true" : "false", config.human_guidance ? "true" : "false",
                 config.coach[0] == 1 ? "true" : "false", config.coach[1] == 1 ? "true" : "false", position.custom ? "custom" : "traditional", quoted_fen)) scb_ui_show(UI_BOARD_SETUP);
             break;
         }
@@ -1152,8 +1173,17 @@ static void click(lv_event_t *event) {
         case A_COACH_RETRY: command("{\"cmd\":\"hint\"}"); break;
         case A_HINT: config.show_hint = true; command("{\"cmd\":\"hint\"}"); break;
         case A_GUIDANCE:
-            if(current == UI_SETUP) { config.guidance = !config.guidance; scb_ui_show(UI_SETUP); }
-            else command("{\"cmd\":\"guidance\",\"enabled\":%s}", state_flag("$.guidance") ? "false" : "true");
+            if(current == UI_SETUP) {
+                if(hit.value == 2) config.human_guidance = !config.human_guidance;
+                else config.guidance[hit.value] = !config.guidance[hit.value];
+                scb_ui_show(UI_SETUP);
+            } else {
+                char human[4];
+                ui_json_text(&bridge, bridge.state, "$.human", human, sizeof(human));
+                const char *side = hit.value == 2 ? human : hit.value ? "b" : "w";
+                const char *path = hit.value == 2 ? "$.guidance_human" : hit.value ? "$.guidance_black" : "$.guidance_white";
+                command("{\"cmd\":\"guidance\",\"side\":\"%s\",\"enabled\":%s}", side, state_flag(path) ? "false" : "true");
+            }
             break;
         case A_SCAN: command("{\"cmd\":\"scan\"}"); break;
         case A_RESET_FAULT: command("{\"cmd\":\"reset_fault\"}"); break;
@@ -1455,7 +1485,21 @@ bool scb_ui_smoke_test(void) {
     if(config.diagnostic_rotation != 3 || !press("back") || current != UI_BOARD_TEST || !press("back") || current != UI_HOME) return false;
     if(!press("new-game") || current != UI_SETUP) return false;
     if(!press("mode-computer") || config.mode != 1) return false;
-    for(unsigned i = 0; i < hit_count; ++i) if(hits[i].action == A_GUIDANCE) return false;
+    unsigned guidance_count = 0;
+    for(unsigned i = 0; i < hit_count; ++i) if(hits[i].action == A_GUIDANCE) {
+        if(hits[i].value != 2) return false;
+        ++guidance_count;
+    }
+    if(guidance_count != 1 || config.human_guidance) return false;
+    if(!press("setup-guidance-human") || !config.human_guidance || !press("side-black") || !config.human_guidance) return false;
+    lv_refr_now(NULL);
+    if(!label_bounds(root()) || !press("side-white") || !press("setup-guidance-human") || config.human_guidance) return false;
+    if(!press("mode-pvp") || config.guidance[0] || config.guidance[1]) return false;
+    if(!press("setup-guidance") || !config.guidance[0] || config.guidance[1]) return false;
+    if(!press("setup-guidance-black") || !config.guidance[0] || !config.guidance[1]) return false;
+    lv_refr_now(NULL);
+    if(!label_bounds(root()) || !press("setup-guidance") || config.guidance[0] || !config.guidance[1]) return false;
+    if(!press("setup-guidance-black") || config.guidance[0] || config.guidance[1] || !press("mode-computer")) return false;
     if(!press("clock-five") || config.minutes != 5) return false;
     if(!press("choose-white") || current != UI_PROFILES) return false;
     if(!press("create-player") || !name_input) return false;
@@ -1657,6 +1701,8 @@ bool scb_ui_service_test(void) {
     if(!wait_json(bridge.state, "$.ready", "1") || !press("verify-pieces") || !press("start-game")) return false;
     if(!wait_json(bridge.state, "$.active", "1") || current != UI_GAME) return false;
     if(!wait_json(bridge.state, "$.last_move", "e2e4")) return false;
+    char accepted_fen[128];
+    if(!ui_json_text(&bridge, bridge.state, "$.fen", accepted_fen, sizeof(accepted_fen))) return false;
     if(!press("view-position") || !wait_json(bridge.review, "$.move", "e2e4")) return false;
     if(!press("back") || current != UI_GAME) return false;
     if(!press("pause") || !wait_json(bridge.state, "$.paused", "1")) return false;
@@ -1673,8 +1719,12 @@ bool scb_ui_service_test(void) {
     }
     if(config.diagnostic_rotation != 3) return false;
     if(!press("back") || !press("back") || !press("continue-game") || current != UI_GAME || !state_flag("$.paused")) return false;
-    if(!press("game-guidance") || !wait_json(bridge.state, "$.guidance", "1")) return false;
-    if(!press("game-guidance") || !wait_json(bridge.state, "$.guidance", "0")) return false;
+    /* Black is now to move. White's independent preference must not affect it. */
+    if(!press("game-guidance") || !wait_json(bridge.state, "$.guidance_white", "1") || state_flag("$.guidance")) return false;
+    if(!press("game-guidance") || !wait_json(bridge.state, "$.guidance_white", "0")) return false;
+    if(!press("game-guidance-black") || !wait_json(bridge.state, "$.guidance", "1")) return false;
+    if(!state_flag("$.guidance_black") || state_flag("$.guidance_white")) return false;
+    if(!press("game-guidance-black") || !wait_json(bridge.state, "$.guidance", "0")) return false;
     /* 已开始的对局仍可通过连接入口断开并重新连接，不重置时钟。 */
     if(!press("game-connection") || current != UI_BOARD_SETUP || !config.reconnecting) return false;
     if(!wait_json(bridge.state, "$.usb_busy", "0") || !press("connect-board")) return false;
@@ -1725,6 +1775,38 @@ bool scb_ui_service_test(void) {
     if(!press("back") || !wait_json(bridge.state, "$.led_diagnostics.owned", "0")) return false;
     scb_ui_tick();
     if(current != UI_LED_TEST) return false;
+    /* Verify PvC setup serialization for both selected human colors, without
+     * starting another game or asking the emulator to impersonate gameplay. */
+    if(!press("back") || !press("back") || !press("new-game") || !press("mode-computer")) return false;
+    if(!press("setup-guidance-human") || !press("side-black") || !config.human_guidance || !press("prepare")) return false;
+    if(!wait_json(bridge.state, "$.mode", "pvc") || !wait_json(bridge.state, "$.human", "b") ||
+       !wait_json(bridge.state, "$.guidance_human", "1") || state_flag("$.guidance_white")) return false;
+    if(!press("back") || !press("side-white") || !config.human_guidance || !press("prepare")) return false;
+    if(!wait_json(bridge.state, "$.human", "w") || !wait_json(bridge.state, "$.guidance_white", "1") || state_flag("$.guidance_black")) return false;
+    if(!press("back") || !press("setup-guidance-human") || !press("prepare") || !wait_json(bridge.state, "$.guidance_human", "0")) return false;
+    /* The PTY still reports the accepted e2e4 board. Reuse that actual saved
+     * position as a Custom game, with Black human to move, to exercise the
+     * real Human Guidance runtime control without a computer search. */
+    if(!press("back") || !press("side-black") || !press("position-custom") || !press("custom-fen")) return false;
+    lv_textarea_set_text(name_input, accepted_fen);
+    if(!press("fen-apply") || !wait_json(bridge.position, "$.valid", "1") ||
+       current != UI_CUSTOM_EDITOR || !press("custom-continue")) return false;
+    uint32_t settings_started = lv_tick_get();
+    while(current != UI_SETUP && lv_tick_get() - settings_started < 3000) {
+        scb_ui_tick(); struct timespec delay = {0, 5000000}; nanosleep(&delay, NULL);
+    }
+    if(current != UI_SETUP || !press("prepare") || !wait_json(bridge.state, "$.human", "b") ||
+       !wait_json(bridge.state, "$.initial_fen", accepted_fen)) return false;
+    if(!wait_json(bridge.state, "$.usb_busy", "0") || !press("check-position") ||
+       !wait_json(bridge.state, "$.ready", "1") || !press("verify-pieces") || !press("start-game") ||
+       !wait_json(bridge.state, "$.active", "1") || current != UI_GAME) return false;
+    if(!press("game-guidance-human") || !wait_json(bridge.state, "$.guidance_human", "1") ||
+       !state_flag("$.guidance_black") || state_flag("$.guidance_white")) return false;
+    if(!press("game-guidance-human") || !wait_json(bridge.state, "$.guidance_human", "0")) return false;
+    lv_refr_now(NULL);
+    if(!label_bounds(root()) || !press("end") || !press("confirm-end") ||
+       !wait_json(bridge.history, "$.total", "2")) return false;
+    puts("PASS: per-player PvP runtime controls and PvC human-side setup settings synchronize with the real backend.");
     puts("PASS: native LED navigation, manual selection, auto controls, capped full load and acknowledged exit (emulated MCU only).");
     puts("PASS: native UI -> Unix socket -> real rules/SQLite -> emulated serial -> accepted move -> saved replay.");
     return true;
@@ -1838,7 +1920,9 @@ bool scb_ui_custom_service_test(void) {
     while(current!=UI_SETUP && lv_tick_get()-began<3000) { scb_ui_tick(); struct timespec d={0,5000000}; nanosleep(&d,NULL); }
     if(current!=UI_SETUP || !press("choose-white") || !press_action(A_SELECT,1) || !press("use-player")) return false;
     if(!press("choose-black") || !press_action(A_SELECT,2) || !press("use-player") || !press("clock-five")) return false;
+    if(!press("setup-guidance") || !config.guidance[0] || config.guidance[1]) return false;
     if(!press("prepare") || current!=UI_BOARD_SETUP || !wait_json(bridge.state,"$.starting_position","custom")) return false;
+    if(!wait_json(bridge.state,"$.guidance_white","1") || state_flag("$.guidance_black")) return false;
     refresh_live();
     for(int q=0;q<64;++q) if(lv_obj_get_style_border_width(setup_tiles[q],0)) return false;
     if(!press("required-pieces") || current!=UI_REQUIRED_PIECES || !press("pieces-next") || !press("back")) return false;

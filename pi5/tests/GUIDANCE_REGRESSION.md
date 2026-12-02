@@ -21,6 +21,41 @@ end and explicit OFF invalidate private lift evidence. An in-flight serial reque
 still finishes; the existing single worker then dispatches the newest desired
 MARK or CLEAR. This is not cancellation of an already submitted wire command.
 
+## Per-player configuration
+
+`GameSession.guidance_sides` is the single stored preference dictionary.
+`guidance_enabled()` derives eligibility from mode, authoritative turn, selected
+human color in PvC, and that side's preference. The compatibility `guidance`
+state field is this derived value. `guidance_white`, `guidance_black`,
+`guidance_human` and `human` expose preferences and the selected human side.
+
+The native setup sends explicit `guidance_white`/`guidance_black` for PvP or
+`guidance_human` for PvC. Legacy PvP `prepare(guidance=bool)` still initializes
+both sides; a side-less runtime `set_guidance(bool)` changes only the player to
+move. New runtime requests include `side: "w"` or `"b"`; PvC accepts only its
+human side. Computer and Coaching never receive local destination guidance.
+The existing PvP Hint action enables only the current player's preference.
+
+Inactive preference changes do not clear the current guide or affect search
+jobs. Preferences survive turns, pause/resume and navigation within the session.
+Fresh preparation defaults all preferences OFF unless explicitly configured.
+The existing validated lift activation, fallback, deduplication, MARK priority
+and serial worker continue to be used. Cleanup can clear guide fields without
+reading a rules handle that has already been closed during repeated teardown.
+
+`player_guidance_tests.py` adds coverage for all four PvP combinations, accepted
+versus rejected/ambiguous turns, active/inactive toggles, human White/Black PvC,
+computer candidate validation and late results, custom and saved positions,
+state/protocol compatibility, defaults and Coaching isolation. Native widget
+regressions check setup labels/bounds and both player controls through the real
+socket service, as well as PvC human-side selection and runtime changes.
+
+For final hardware, repeat the lift/return and acceptance/rejection cases below
+with each PvP combination. In PvC test both human colors ON and OFF, switching
+human color in setup, and human runtime toggles. On computer turns only the
+existing computer instructions/acceptance feedback should appear. Confirm
+preferences persist through pause, reconnect and page navigation.
+
 ## Frozen Guidance OFF comparison
 
 `guidance_off_baseline.json` records behavior of the original `ui_game.py` at

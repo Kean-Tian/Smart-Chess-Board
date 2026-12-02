@@ -1,6 +1,6 @@
 # Integrated LED diagnostics — TIDR #40 / #41
 
-These pages extend the existing C/LVGL touchscreen and Python UiCore, with the existing ESP32 firmware unchanged. They are separate from `tests/tidr_demos/`; those standalone demos are unchanged. No new serial connection, UI client, chess engine, database schema or replay implementation is introduced.
+These pages extend the existing C/LVGL touchscreen and Python UiCore, with the existing ESP32 firmware unchanged. They are independent of the legacy evaluators in `tests/tidr_demos/`, retained for software regression tests; obsolete standalone TA launchers have been retired. No new serial connection, UI client, chess engine, database schema or replay implementation is introduced.
 
 ## Build and launch on the final Pi
 

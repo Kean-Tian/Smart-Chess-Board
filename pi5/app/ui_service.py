@@ -198,14 +198,16 @@ class UiCore:
             self.session.prepare(request.get("mode"), request.get("white_id"), request.get("black_id"),
                                  request.get("human", "w"), request.get("minutes"), request.get("guidance"),
                                  request.get("coach_white"), request.get("coach_black"),
-                                 starting_position=request.get("starting_position", "traditional"), fen=request.get("fen"))
+                                 starting_position=request.get("starting_position", "traditional"), fen=request.get("fen"),
+                                 guidance_white=request.get("guidance_white"), guidance_black=request.get("guidance_black"),
+                                 guidance_human=request.get("guidance_human"))
         elif cmd == "scan":
             if not self.link:
                 raise ValueError("Connect the board before scanning")
             self.diagnostic_error = ""
             self.submit("poll", lambda: self.poll_board(diagnostics=True))
         elif cmd == "guidance":
-            self.session.set_guidance(request.get("enabled"))
+            self.session.set_guidance(request.get("enabled"), side=request.get("side"))
         elif cmd == "coaching":
             self.session.set_coaching(request.get("side"), request.get("enabled"))
         elif cmd == "check":
@@ -270,7 +272,7 @@ class UiCore:
             if not self.session.active or self.session.paused or not self.session.synchronized():
                 raise ValueError("Resume and synchronize the current board before requesting a hint")
             if self.session.mode == "pvc":
-                raise ValueError("Hints and guidance are not available in Vs computer mode")
+                raise ValueError("Stockfish Hint is not available in Vs computer mode")
             if self.session.mode == "coach":
                 if not self.session.coaching[self.session.game.fen().split()[1]]:
                     raise ValueError("The current player has AI coaching OFF")

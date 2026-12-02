@@ -292,7 +292,11 @@ class ServiceTests(unittest.TestCase):
                     self.assertIn("PASS: native UI", stdout)
                     connection = sqlite3.connect(db)
                     self.assertEqual(connection.execute("SELECT uci FROM game_moves").fetchall(), [("e2e4",)])
-                    self.assertEqual(connection.execute("SELECT status FROM games").fetchone()[0], "completed")
+                    self.assertEqual(connection.execute("SELECT status FROM games ORDER BY id").fetchall(),
+                                     [("completed",), ("completed",)])
+                    second = connection.execute("SELECT mode,initial_fen FROM games ORDER BY id DESC LIMIT 1").fetchone()
+                    self.assertEqual(second[0], "pvc")
+                    self.assertEqual(second[1], connection.execute("SELECT fen FROM game_moves WHERE uci='e2e4'").fetchone()[0])
                     self.assertEqual(connection.execute("SELECT count(*) FROM players").fetchone()[0], 2)
                     connection.close()
                     self.assertFalse(any(cmd.split()[0] in {"ARM", "MOVE", "GOTO", "JOG", "MAGNET"} for cmd in mcu.commands))

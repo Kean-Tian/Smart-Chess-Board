@@ -54,7 +54,7 @@ class GameSession:
         self.result = "*"
         self.reason = ""
         self.hint_error = ""
-        self.guidance = False
+        self.guidance_sides = {"w": False, "b": False}
         self.legal_source = ""
         self.legal_destinations = []
         self.ambiguous = False
@@ -67,6 +67,21 @@ class GameSession:
         self._guide_candidate = ""
         self._guide_uncertain = False
 
+    def guidance_enabled(self, *, preference=True):
+        """Effective local guidance follows the authoritative side to move.
+
+        preference=False permits tracking safe lift evidence while that player
+        has guidance OFF; computer and coaching turns remain ineligible.
+        """
+        side = self.game.fen().split()[1] if self.game else "w"
+        eligible = self.mode == "pvp" or (self.mode == "pvc" and side == self.human)
+        return eligible and (self.guidance_sides[side] if preference else True)
+
+    @property
+    def guidance(self):
+        # Compatibility state field: derived, never a second stored setting.
+        return self.guidance_enabled()
+
     def _clear_guidance(self):
         self.legal_source, self.legal_destinations = "", []
         if self.feedback_command.startswith("GUIDE "):
@@ -77,15 +92,13 @@ class GameSession:
         self._guide_mask = self._guide_at = None
         self._guide_candidate = ""
         self._guide_uncertain = False
-        if self.guidance or self.feedback_command.startswith("GUIDE "):
-            self._clear_guidance()
+        self._clear_guidance()
 
     def _cancel_guidance(self):
         # Multiple lifts may be a capture: cancel visuals without setting restore/ambiguity.
         self._guide_candidate = ""
         self._guide_uncertain = True
-        if self.guidance or self.feedback_command.startswith("GUIDE "):
-            self._clear_guidance()
+        self._clear_guidance()
 
     def _publish_guidance(self):
         source = self._guide_candidate
@@ -99,7 +112,7 @@ class GameSession:
     def _observe_guidance(self):
         # Keep evidence even with Guidance OFF so an explicit ON mid-lift can be safe.
         # These fields have no effect on validation, pending moves, records or clocks.
-        if (not self.active or self.paused or self.motion_active or self.mode != "pvp" or
+        if (not self.active or self.paused or self.motion_active or not self.guidance_enabled(preference=False) or
                 not self.fresh() or self.restore or self.ambiguous or self.pending or self.promotions):
             self._reset_guidance()
             return
@@ -170,13 +183,15 @@ class GameSession:
                 self.pause("Board disconnected. Reconnect and restore the current position.")
 
     def prepare(self, mode, white_id, black_id, human, minutes, guidance=None,
-                coach_white=None, coach_black=None, *, starting_position="traditional", fen=None):
+                coach_white=None, coach_black=None, *, starting_position="traditional", fen=None,
+                guidance_white=None, guidance_black=None, guidance_human=None):
         # 检查设置和玩家，准备开局；这里只准备，不创建对局记录。
         if self.active or self.paused:
             raise ValueError("End the current game before preparing another")
         if mode not in {"pvp", "pvc", "coach"} or human not in {"w", "b"} or minutes not in {0, 5, 10}:
             raise ValueError("Invalid game settings")
-        if guidance is not None and not isinstance(guidance, bool):
+        if any(value is not None and not isinstance(value, bool)
+               for value in (guidance, guidance_white, guidance_black, guidance_human)):
             raise ValueError("Guidance must be on or off")
         if mode == "coach" and (not isinstance(coach_white, bool) or not isinstance(coach_black, bool)):
             raise ValueError("White and Black must each choose AI coaching ON or OFF")
@@ -205,7 +220,14 @@ class GameSession:
         self.active = self.paused = False
         self.search_key = None
         self.mode, self.human, self.minutes = mode, human, minutes
-        self.guidance = mode == "pvp" and bool(guidance)
+        # Legacy prepare(guidance=...) still configures both PvP sides. New
+        # callers send explicit per-player choices; only this dictionary stores them.
+        self.guidance_sides = {"w": False, "b": False}
+        if mode == "pvp":
+            self.guidance_sides = {"w": bool(guidance) if guidance_white is None else guidance_white,
+                                   "b": bool(guidance) if guidance_black is None else guidance_black}
+        elif mode == "pvc":
+            self.guidance_sides[human] = bool(guidance_human)
         self.motion_active, self.motion_move = False, ""
         self.feedback_command = "LED_CLEAR"
         self._reset_guidance()
@@ -308,17 +330,27 @@ class GameSession:
         elif payload.startswith("WAIT PLACE"):
             self._cancel_guidance()
 
-    def set_guidance(self, enabled):
-        # 开关只控制建议，不影响棋规检查或电脑对手。
-        if self.mode != "pvp":
-            raise ValueError("Local guidance is only available in Two players mode")
+    def set_guidance(self, enabled, side=None):
+        # Legacy side-less PvP requests affect only the player currently to move.
+        # PvC callers must explicitly address the human side, never the computer.
         if not isinstance(enabled, bool):
             raise ValueError("Guidance must be on or off")
-        self.guidance = enabled
+        current = self.game.fen().split()[1] if self.game else "w"
+        if side is None:
+            if self.mode != "pvp":
+                raise ValueError("Choose the human side explicitly for Vs computer guidance")
+            side = current
+        if not isinstance(side, str) or side not in {"w", "b"}:
+            raise ValueError("Choose White or Black guidance")
+        if self.mode != "pvp" and not (self.mode == "pvc" and side == self.human):
+            raise ValueError("Local guidance is available only for human players outside AI Coaching")
+        self.guidance_sides[side] = enabled
+        if side != current:
+            return  # Do not disturb the active guide, hint, or computer search.
         self.hint = self.hint_error = ""
         self.legal_source, self.legal_destinations = "", []
         if not enabled and self.search_role == "hint":
-            self.search_key = None  # 关闭后，不再采用已经排队的提示结果。
+            self.search_key = None
         if not enabled:
             self._reset_guidance()
         else:
@@ -664,7 +696,10 @@ class GameSession:
                 "black_ms": self.clock_values()[1], "last_move": self.last_move, "computer_move": self.computer_move,
                 "hint": self.hint, "thinking": bool(self.search and not self.search.done()), "message": self.message,
                 "result": self.result, "reason": self.reason, "promotions": self.promotions,
-                "guidance": self.guidance, "legal_source": self.legal_source,
+                "guidance": self.guidance,
+                "guidance_white": self.guidance_sides["w"], "guidance_black": self.guidance_sides["b"],
+                "guidance_human": self.mode == "pvc" and self.guidance_sides[self.human], "human": self.human,
+                "legal_source": self.legal_source,
                 "motion_active": self.motion_active, "motion_move": self.motion_move,
                 "coach_white": self.coaching["w"], "coach_black": self.coaching["b"],
                 "coaching_enabled": self.mode == "coach" and self.game is not None and self.coaching[self.game.fen().split()[1]],

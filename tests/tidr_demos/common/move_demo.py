@@ -51,7 +51,7 @@ def marker(run, manifest, args, tidr):
     trace = events(run)
     latest = next((e for e in reversed(trace) if e["kind"] == "mv_state"), None)
     if latest is None or time.time_ns() - latest["wall_ns"] > 2_000_000_000:
-        raise Blocked("Need fresh native-UI state from run_move_validation_service.py")
+        raise Blocked("Need fresh observed native-UI state; standalone TA launchers are retired")
     state = latest["state"]
     if not state["active"] or state["paused"] or not state["connected"]:
         raise Blocked("Need an active, connected, unpaused physical PvP game")

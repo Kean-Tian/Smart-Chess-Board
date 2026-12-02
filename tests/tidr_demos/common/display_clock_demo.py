@@ -42,7 +42,7 @@ def mark(run, manifest, args, tidr):
         raise Blocked("Need one matching open window")
     latest = next((e for e in reversed(events(run)) if e["kind"] == "dc_state"), None)
     if latest is None or time.time_ns() - latest["wall_ns"] > 2_000_000_000:
-        raise Blocked("Need fresh real-UI state from run_display_clock_service.py")
+        raise Blocked("Need fresh observed native-UI state; standalone TA launchers are retired")
     if args.action == "end" and latest["session"] != previous[0]["session"]:
         raise Blocked("Service changed during the window")
     append(run / "display_clock_windows.jsonl", {"tidr": tidr, "kind": args.action,

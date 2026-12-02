@@ -174,7 +174,7 @@ def run_main(tidr, case, evaluator):
         latest = next((e for e in reversed(events(run)) if e["kind"] == "dc_state"), None)
         fen, mask = initial_position()
         if latest is None:
-            raise Blocked("Need fresh native-UI state from run_led_service.py")
+            raise Blocked("Need fresh observed native-UI state; standalone TA launchers are retired")
         state = latest["state"]
         if (not state["active"] or state["paused"] or state["mode"] != "pvp" or state["minutes"] != 0
                 or state["fen"] != fen or state["mask"] != mask or state["moves"]):
