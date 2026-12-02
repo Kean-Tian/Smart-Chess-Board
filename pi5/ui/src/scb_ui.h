@@ -27,4 +27,5 @@ bool scb_ui_service_test(void);
 bool scb_ui_custom_service_test(void);
 const char *scb_ui_screen_name(UiScreen screen);
 void scb_ui_preview_setup(int mode);
+void scb_ui_preview_feedback(UiScreen screen, int state);
 #endif

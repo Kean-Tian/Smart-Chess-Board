@@ -134,6 +134,49 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(s.commit("b7a8q", explicit=True))
         self.assertEqual(s.game.move_history[-1], "b7a8q")
 
+    def test_restore_instructions_name_missing_and_unexpected_squares(self):
+        self.start()
+        s=self.session
+        # b7 removed, c6 incorrectly occupied; rejected candidate must not change records.
+        original=s.game.fen()
+        s.on_board((START_OCCUPANCY & ~(1<<49)) | (1<<42))
+        s.event("MOVE b7c6")
+        correction=s.state()["board_correction"]
+        self.assertEqual(correction["missing"],["b7"])
+        self.assertEqual(correction["unexpected"],["c6"])
+        self.assertIn("b7: missing piece - place a piece on b7",correction["text"])
+        self.assertIn("c6: unexpected piece - remove the piece from c6",correction["text"])
+        self.assertNotIn("pawn",correction["text"])
+        self.assertEqual(s.game.fen(),original)
+        s.on_board(START_OCCUPANCY | (1<<42))
+        self.assertEqual(s.state()["board_correction"]["missing"],[])
+        self.assertTrue(s.restore)
+        s.on_board(START_OCCUPANCY)
+        self.assertIsNone(s.state()["board_correction"])
+        self.assertFalse(s.restore)
+
+    def test_correction_does_not_invent_missing_pieces_when_data_stale(self):
+        self.start()
+        s=self.session
+        s.restore=True
+        self.clock.advance(3)
+        correction=s.state()["board_correction"]
+        self.assertFalse(correction["available"])
+        self.assertEqual(correction["missing"],[])
+        self.assertIn("unavailable",correction["text"])
+
+    def test_pending_move_guidance_uses_destination_not_restore_target(self):
+        self.start()
+        s=self.session
+        s.on_board(START_OCCUPANCY & ~(1<<12))
+        s.event("MOVE e2e4")
+        correction=s.state()["board_correction"]
+        self.assertEqual(correction["target"],"pending_move")
+        self.assertEqual(correction["missing"],["e4"])
+        self.assertNotIn("Restore the last",correction["text"])
+        s.on_board(expected_occupancy(s.game.fen(),"e2e4"))
+        self.assertIsNone(s.state()["board_correction"])
+
     def test_illegal_move_disconnect_and_expired_clock(self):
         self.start()
         s = self.session

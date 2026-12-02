@@ -64,7 +64,8 @@ static lv_obj_t *pause_button, *hint_button, *end_button, *move_button;
 static lv_obj_t *check_button, *start_button, *verified_button, *connection_button;
 static lv_obj_t *port_dropdown;
 static lv_obj_t *review_count, *review_move, *review_previous, *review_next, *continue_button;
-static lv_obj_t *piece_images[64], *sensor_tiles[64];
+static lv_obj_t *piece_images[64], *sensor_tiles[64], *custom_tiles[64], *setup_tiles[64];
+static uint64_t setup_expected;
 static lv_obj_t *coaching_buttons[2], *coaching_text, *coaching_retry;
 static lv_obj_t *guidance_button, *scan_button, *sensor_detail, *sensor_timing, *computer_confirm;
 static lv_obj_t *fault_reset_button, *automatic_button;
@@ -96,6 +97,7 @@ static bool state_flag(const char *path);
 static void refresh_live(void);
 static void request_history(void);
 static void draw_position(int x, int y, int size, const char *fen);
+static int diagnostic_square(int row, int column, int quarter_turns);
 static bool command(const char *format, ...);
 
 static const lv_font_t *font(int size) {
@@ -194,6 +196,8 @@ static void shell(const char *title, const char *subtitle) {
     guidance_button = scan_button = sensor_detail = sensor_timing = computer_confirm = NULL;
     fault_reset_button = automatic_button = NULL;
     memset(sensor_tiles, 0, sizeof(sensor_tiles));
+    memset(custom_tiles, 0, sizeof(custom_tiles));
+    memset(setup_tiles, 0, sizeof(setup_tiles));
     review_count = review_move = review_previous = review_next = continue_button = NULL;
     memset(piece_images, 0, sizeof(piece_images));
     end_dialog_open = false;
@@ -429,12 +433,15 @@ static void draw_position(int x, int y, int size, const char *fen) {
         }
     }
     int cell = size / 8;
+    if(current == UI_BOARD_SETUP) setup_expected = 0;
     for(int r = 0; r < 8; ++r) {
         char rank[2] = {(char)('8'-r), 0};
         text(root(), rank, x-24, y+r*cell+cell/2-12, 20, 20, MUTED);
         for(int c = 0; c < 8; ++c) {
-            int index = r*8+c;
-            lv_obj_t *tile = box(root(), x+c*cell, y+r*cell, cell, cell, ((r+c)&1) ? 0xA49B85 : 0xE9E3D5, 0);
+            int square = diagnostic_square(r, c, config.diagnostic_rotation);
+            int index = (7-square/8)*8+square%8; /* 所有棋盘共用传感器页方向；FEN 存储不变。 */
+            if(current == UI_BOARD_SETUP && pieces[index]!='.') setup_expected |= UINT64_C(1)<<square;
+            lv_obj_t *tile = box(root(), x+c*cell, y+r*cell, cell, cell, ((square/8+square%8)&1) ? 0xA49B85 : 0xE9E3D5, 0);
             piece_images[index] = lv_image_create(tile);
             lv_obj_center(piece_images[index]);
             if(pieces[index] == '.') lv_obj_add_flag(piece_images[index], LV_OBJ_FLAG_HIDDEN);
@@ -470,9 +477,16 @@ static void board_setup(void) {
     port_options[0] = '\0';
     connection_button = button(root(), "Connect board", 480, 300, 208, 64, true, "connect-board", A_CONNECT, 0, NULL);
     lv_obj_set_style_text_font(connection_button, font(24), 0);
-    char fen[128];
+    char fen[201];
     bool saved_position = config.reconnecting && ui_json_text(&bridge, bridge.state, "$.fen", fen, sizeof(fen));
     draw_position(144, 390, 432, saved_position ? fen : position.custom ? position.fen : "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR");
+    for(int row=0;row<8;++row) for(int col=0;col<8;++col) {
+        int square=diagnostic_square(row,col,config.diagnostic_rotation);
+        /* 在棋子上方绘制透明边框，避免图片遮住红框。 */
+        setup_tiles[square]=box(root(),144+col*54,390+row*54,54,54,PAPER,0);
+        lv_obj_set_style_bg_opa(setup_tiles[square],LV_OPA_TRANSP,0);
+        lv_obj_remove_flag(setup_tiles[square],LV_OBJ_FLAG_CLICKABLE);
+    }
     status_label = text(root(), "", 32, 914, 656, 20, MUTED);
     lv_obj_set_height(status_label, 60);
     lv_label_set_long_mode(status_label, LV_LABEL_LONG_DOT);
@@ -502,9 +516,14 @@ static void active_game(void) {
     last_move_label = text(last, "No moves yet", 286, 28, 346, 28, INK);
     lv_obj_t *info = box(root(), 32, 590, 656, 310, PAPER, 24);
     text(info, "GAME STATUS / MOVE FEEDBACK", 24, 20, 608, 20, MUTED);
-    status_label = text(info, "", 24, 76, 608, 24, INK);
-    lv_obj_set_height(status_label, 160);
-    lv_label_set_long_mode(status_label, LV_LABEL_LONG_DOT);
+    /* 多个错误格子可上下滚动查看，不能用省略号截掉恢复指引。 */
+    lv_obj_t *feedback = box(info, 24, 76, 608, 160, PAPER, 0);
+    lv_obj_add_flag(feedback, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(feedback, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(feedback, LV_SCROLLBAR_MODE_AUTO);
+    status_label = text(feedback, "", 0, 0, 608, 24, INK);
+    lv_obj_set_height(status_label, LV_SIZE_CONTENT);
+    lv_label_set_long_mode(status_label, LV_LABEL_LONG_WRAP);
     char mode[16];
     ui_json_text(&bridge, bridge.state, "$.mode", mode, sizeof(mode));
     if(!strcmp(mode, "coach")) {
@@ -551,21 +570,13 @@ static void active_game(void) {
 }
 /* 将屏幕格子反算为原始棋盘坐标；旋转只改变显示，不修改传感器数据。 */
 static int diagnostic_square(int row, int column, int quarter_turns) {
-    /* 与最后一版 Pi Terminal 补丁保持一致：四角校正后再上下翻转。 */
-    int previous_row = row;
-    row = 7 - column;
-    column = 7 - previous_row;
-    row = 7 - row;
-    int file = column, rank = row;
-    for(int i = 0; i < quarter_turns; ++i) {
-        int old_file = file;
-        file = 7-rank;
-        rank = old_file;
-    }
-    return rank*8+file;
+    /* 后台已将 MCU 上起编号换成标准棋局坐标；所有页面左下角为 a1。
+     * 传感器 O 的实物屏幕位置不变，只改编号及棋子赋值。 */
+    (void)quarter_turns;
+    return (7-row)*8+column;
 }
 static void diagnostics(void) {
-    /* 固定实物显示方向：横轴 a-h、纵轴从上到下 1-8。 */
+    /* 固定实物显示方向：横轴 a-h、纵轴从下到上 1-8。 */
     shell("Board / Sensor Test", "Live occupancy only / piece types are not detected.");
     port_dropdown = lv_dropdown_create(root());
     lv_obj_set_pos(port_dropdown, 32, 270);
@@ -584,7 +595,7 @@ static void diagnostics(void) {
     lv_obj_set_style_text_font(rotate, font(20), 0);
     lv_obj_add_flag(rotate, LV_OBJ_FLAG_HIDDEN);
     for(int r = 0; r < 8; ++r) {
-        char rank[2] = {(char)('1'+r), 0};
+        char rank[2] = {(char)('8'-r), 0};
         text(root(), rank, 82, 420+r*62, 24, 20, MUTED);
         for(int c = 0; c < 8; ++c) {
             int square = diagnostic_square(r, c, config.diagnostic_rotation);
@@ -798,7 +809,7 @@ static void refresh_live(void) {
     /* 根据后台状态更新文字和按钮，避免每次更新都重建整个页面。 */
     bool online = service_online(), active = state_flag("$.active"), paused = state_flag("$.paused");
     bool known = state_flag("$.board_known"), board_connected = state_flag("$.board_connected");
-    char message[2048], error[512], value[256], mode[16];
+    char message[8192], error[512], value[256], mode[16];
     ui_json_text(&bridge, bridge.state, "$.mode", mode, sizeof(mode));
     message[0] = error[0] = '\0';
     if(local_notice[0]) snprintf(message, sizeof(message), "%s", local_notice);
@@ -819,7 +830,13 @@ static void refresh_live(void) {
         char preset_id[80];
         if(ui_json_text(&bridge,bridge.state,"$.position_presets[0].id",preset_id,sizeof(preset_id))) preset_positions();
     }
-    if(current == UI_CUSTOM_EDITOR && position.message[0]) snprintf(message, sizeof(message), "%s", position.message);
+    if(current == UI_CUSTOM_EDITOR) {
+        disable(scan_button,!online || !board_connected || state_flag("$.usb_busy"));
+        char sensor_status[96];
+        custom_sensor_refresh(sensor_status, sizeof(sensor_status));
+        snprintf(message, sizeof(message), "%s\n%s", sensor_status,
+                 position.message[0] ? position.message : "Sensors check presence, not piece type/color.");
+    }
     if(current == UI_BOARD_SETUP) {
         /* 新鲜占用匹配且人工确认后才启用 Start，后台还会再次检查。 */
         bool ready = state_flag("$.ready") && known;
@@ -873,6 +890,12 @@ static void refresh_live(void) {
                 any = true;
             }
             if(!any) strncat(message, " none", sizeof(message)-strlen(message)-1);
+        }
+        char correction[6400];
+        if(online && active && ui_json_text(&bridge, bridge.state, "$.board_correction.text", correction, sizeof(correction)) && correction[0]) {
+            /* 保留原错误原因，把具体缺少/多出的格子放在其后；不改变恢复门槛。 */
+            size_t used = strlen(message);
+            snprintf(message+used, sizeof(message)-used, "\n%s", correction);
         }
         bool has_promotion = ui_json_text(&bridge, bridge.state, "$.promotions[0]", promotion, sizeof(promotion));
         bool promotion_controls = false;
@@ -937,6 +960,12 @@ static void refresh_live(void) {
         if(online && !error[0] && !local_notice[0] && !board_connected)
             snprintf(message, sizeof(message), "Choose a USB port above, then connect the board.");
     }
+    if(current == UI_BOARD_SETUP) {
+        char sensor_status[96], previous[256];
+        occupancy_borders(setup_tiles,setup_expected,sensor_status,sizeof(sensor_status));
+        snprintf(previous,sizeof(previous),"%.255s",message);
+        snprintf(message,sizeof(message),"%s\n%s",sensor_status,previous);
+    }
     if(current == UI_DIAGNOSTICS) {
         char mask_text[32], expected_text[32];
         uint64_t mask = 0, expected = 0;
@@ -958,7 +987,7 @@ static void refresh_live(void) {
                 if(diagnostic_square(r, c, config.diagnostic_rotation) == q) {
                     pcb_row = r; pcb_col = c;
                 }
-        snprintf(value, sizeof(value), "PCB %c%d / Sensor %c%d: %s / %s", 'a'+pcb_col, pcb_row+1, 'a'+q%8, q/8+1, !known ? "Unavailable" : ((mask>>q)&1) ? "Occupied" : "Empty",
+        snprintf(value, sizeof(value), "Board %c%d / MCU raw %c%d: %s / %s", 'a'+pcb_col, 8-pcb_row, 'a'+q%8, 8-q/8, !known ? "Unavailable" : ((mask>>q)&1) ? "Occupied" : "Empty",
                  !known ? "No fresh sensor data" : compare ? mask == expected ? "Board matches" : "Red border = mismatch" : "No game position to compare");
         label_value(sensor_detail, value);
         int64_t period = ui_json_int(&bridge, bridge.state, "$.scan_timing.frame_us", -1);
@@ -1268,6 +1297,18 @@ void scb_ui_preview_setup(int mode) {
     config.mode = mode;
     scb_ui_show(UI_SETUP);
 }
+void scb_ui_preview_feedback(UiScreen screen, int state) {
+    /* 只供 --snapshots 的隔离预览，模拟数据绝不进入正常应用或真实数据库。 */
+    if(!bridge.disabled || (screen!=UI_CUSTOM_EDITOR && screen!=UI_BOARD_SETUP)) return;
+    position.custom=true;
+    position_load("K6k/8/8/8/8/8/P7/6N1 w - - 0 1");
+    snprintf(position.message,sizeof(position.message),"Preview fixture / simulated sensor data.");
+    uint64_t expected=(UINT64_C(1)<<56)|(UINT64_C(1)<<63)|(UINT64_C(1)<<8)|(UINT64_C(1)<<6);
+    uint64_t mask=state==2 ? (expected & ~(UINT64_C(1)<<8))|(UINT64_C(1)<<27):expected;
+    bridge.connected=true; bridge.last_state=lv_tick_get();
+    snprintf(bridge.state,sizeof(bridge.state),"{\"board_connected\":true,\"board_known\":%s,\"board\":\"%016" PRIX64 "\",\"message\":\"Preview fixture / simulated sensor data.\"}",state ? "true":"false",mask);
+    scb_ui_show(screen);
+}
 void scb_ui_text_input(const char *value) {
     if((current == UI_PLAYER_EDITOR || current == UI_MOVE_EDITOR || current == UI_FEN_IMPORT || current == UI_POSITION_ADVANCED) && name_input) lv_textarea_add_text(name_input, value);
 }
@@ -1364,7 +1405,7 @@ bool scb_ui_smoke_test(void) {
     /* The host supplies an isolated temporary database for this test. */
     if(!data_ok || player_count || selected.id) return false;
     if(!press("diagnostics") || current != UI_BOARD_TEST || !press("sensor-test") || current != UI_DIAGNOSTICS || config.diagnostic_rotation != 3) return false;
-    const int corners[4][4] = {{7,63,0,56}, {63,56,7,0}, {56,0,63,7}, {0,7,56,63}};
+    const int corners[4][4] = {{56,63,0,7}, {56,63,0,7}, {56,63,0,7}, {56,63,0,7}};
     for(int turn = 0; turn < 4; ++turn) {
         int rotation = config.diagnostic_rotation;
         bool seen[64] = {false};
@@ -1446,6 +1487,15 @@ bool scb_ui_smoke_test(void) {
         lv_refr_now(NULL);
         if(!label_bounds(root())) return false;
     }
+    /* 对局恢复指引必须保留坐标；长列表在状态卡片内滚动，不能被截成省略号。 */
+    snprintf(bridge.state,sizeof(bridge.state),"{\"active\":true,\"restore\":true,\"board_connected\":true,\"board_known\":true,\"message\":\"Illegal move. Restore the last accepted position.\",\"board_correction\":{\"text\":\"b7: missing piece - place a piece on b7.\\nc6: unexpected piece - remove the piece from c6.\"}}");
+    bridge.last_state=lv_tick_get();
+    scb_ui_show(UI_GAME);
+    lv_refr_now(NULL);
+    if(!strstr(lv_label_get_text(status_label),"b7: missing piece") ||
+       !strstr(lv_label_get_text(status_label),"c6: unexpected piece") ||
+       lv_label_get_long_mode(status_label)!=LV_LABEL_LONG_WRAP ||
+       !lv_obj_has_flag(lv_obj_get_parent(status_label),LV_OBJ_FLAG_SCROLLABLE) || !label_bounds(root())) return false;
     /* Diagnostic page guards and logical board corners, software fixture only. */
     scb_ui_show(UI_LED_TEST);
     for(int i=0; i<3; ++i) if(!lv_obj_has_state(led_entry[i], LV_STATE_DISABLED)) return false;
@@ -1453,7 +1503,7 @@ bool scb_ui_smoke_test(void) {
     bridge.last_state = lv_tick_get();
     scb_ui_show(UI_LED_MANUAL);
     for(int row=0; row<8; ++row) for(int col=0; col<8; ++col) {
-        int index=(7-row)*8+col;
+        int index=diagnostic_square(row,col,config.diagnostic_rotation);
         if(lv_obj_get_x(led_tiles[index]) != 112+col*62 || lv_obj_get_y(led_tiles[index]) != 400+row*62) return false;
         char square[3]={(char)('a'+col),(char)('8'-row),0};
         if(strcmp(lv_label_get_text(lv_obj_get_child(led_tiles[index],0)), square)) return false;
@@ -1461,6 +1511,91 @@ bool scb_ui_smoke_test(void) {
     scb_ui_show(UI_LED_TEST);
     for(int i=0; i<3; ++i) if(lv_obj_has_state(led_entry[i], LV_STATE_DISABLED)) return false;
     if(!press("back") || current != UI_BOARD_TEST || !press("back") || current != UI_HOME) return false;
+    /* Custom editor and sensing must share all 64 screen positions and click mappings. */
+    position_load("8/8/8/8/8/8/8/8 w - - 0 1");
+    scb_ui_show(UI_CUSTOM_EDITOR);
+    for(int row=0;row<8;++row) for(int col=0;col<8;++col) {
+        int q=diagnostic_square(row,col,config.diagnostic_rotation);
+        int index=(7-q/8)*8+q%8;
+        if(lv_obj_get_x(custom_tiles[q])!=128+col*58 || lv_obj_get_y(custom_tiles[q])!=396+row*58) return false;
+        position.piece=5;
+        lv_obj_send_event(custom_tiles[q],LV_EVENT_CLICKED,NULL);
+        if(position.cells[index]!='P') return false;
+        if(lv_obj_get_x(lv_obj_get_parent(piece_images[index]))!=128+col*58 ||
+           lv_obj_get_y(lv_obj_get_parent(piece_images[index]))!=396+row*58) return false;
+        position.piece=12;
+        lv_obj_send_event(custom_tiles[q],LV_EVENT_CLICKED,NULL);
+        if(position.cells[index]!='.') return false;
+    }
+    /* Draft e2 expected, but sensed a1: both missing and unexpected squares get borders. */
+    position.cells[52]='P'; position_build();
+    bridge.connected=true; bridge.last_state=lv_tick_get();
+    snprintf(bridge.state,sizeof(bridge.state),"{\"board_connected\":true,\"board_known\":true,\"board\":\"0000000000000001\",\"expected_board\":\"0000000000000001\"}");
+    scb_ui_show(UI_CUSTOM_EDITOR);
+    for(int q=0;q<64;++q)
+        if(lv_obj_get_style_border_width(custom_tiles[q],0)!=((q==0 || q==12) ? 3:0)) return false;
+    snprintf(bridge.state,sizeof(bridge.state),"{\"board_connected\":true,\"board_known\":true,\"board\":\"0000000000001000\"}");
+    refresh_live();
+    for(int q=0;q<64;++q) if(lv_obj_get_style_border_width(custom_tiles[q],0)) return false;
+    if(!strstr(lv_label_get_text(status_label),"matches the target")) return false;
+    const char *unavailable[]={
+        "{\"board_connected\":false,\"board_known\":true,\"board\":\"0000000000000000\"}",
+        "{\"board_connected\":true,\"board_known\":false,\"board\":\"0000000000000000\"}",
+        "{\"board_connected\":true,\"board_known\":true,\"board\":\"invalid\"}"};
+    for(unsigned i=0;i<sizeof(unavailable)/sizeof(unavailable[0]);++i) {
+        snprintf(bridge.state,sizeof(bridge.state),"%s",unavailable[i]); refresh_live();
+        if(!strstr(lv_label_get_text(status_label),"unavailable")) return false;
+        for(int q=0;q<64;++q) if(lv_obj_get_style_border_width(custom_tiles[q],0)) return false;
+    }
+    snprintf(bridge.state,sizeof(bridge.state),"{\"board_connected\":true,\"board_known\":true,\"board\":\"0000000000000000\"}");
+    refresh_live();
+    if(lv_obj_get_style_border_width(custom_tiles[12],0)!=3) return false;
+    bridge.last_state=lv_tick_get()-3000; refresh_live();
+    if(lv_obj_get_style_border_width(custom_tiles[12],0) || !strstr(lv_label_get_text(status_label),"unavailable")) return false;
+    lv_refr_now(NULL);
+    if(!label_bounds(root())) return false;
+    /* 后续摆棋页也必须复用同一映射和红框，而不只是编辑页。 */
+    position.custom=true;
+    bridge.last_state=lv_tick_get();
+    scb_ui_show(UI_BOARD_SETUP);
+    if(setup_expected!=(UINT64_C(1)<<12)) return false;
+    for(int row=0;row<8;++row) for(int col=0;col<8;++col) {
+        int q=diagnostic_square(row,col,config.diagnostic_rotation);
+        int index=(7-q/8)*8+q%8;
+        if(lv_obj_get_x(setup_tiles[q])!=144+col*54 || lv_obj_get_y(setup_tiles[q])!=390+row*54 ||
+           lv_obj_get_x(lv_obj_get_parent(piece_images[index]))!=144+col*54 ||
+           lv_obj_get_y(lv_obj_get_parent(piece_images[index]))!=390+row*54) return false;
+        if(lv_obj_get_style_border_width(setup_tiles[q],0)!=(q==12 ? 3:0)) return false;
+    }
+    snprintf(bridge.state,sizeof(bridge.state),"{\"board_connected\":true,\"board_known\":true,\"board\":\"0000000000000001\"}");
+    refresh_live();
+    for(int q=0;q<64;++q)
+        if(lv_obj_get_style_border_width(setup_tiles[q],0)!=((q==0 || q==12) ? 3:0)) return false;
+    snprintf(bridge.state,sizeof(bridge.state),"{\"board_connected\":true,\"board_known\":true,\"board\":\"0000000000001000\"}");
+    refresh_live();
+    for(int q=0;q<64;++q) if(lv_obj_get_style_border_width(setup_tiles[q],0)) return false;
+    /* 断线和过期的旧占用均不得继续显示红框。 */
+    snprintf(bridge.state,sizeof(bridge.state),"{\"board_connected\":false,\"board_known\":false}"); refresh_live();
+    if(!strstr(lv_label_get_text(status_label),"unavailable")) return false;
+    for(int q=0;q<64;++q) if(lv_obj_get_style_border_width(setup_tiles[q],0)) return false;
+    /* 重连时比较最后接受的局面，不误用仍在编辑的草稿。 */
+    snprintf(bridge.state,sizeof(bridge.state),"{\"active\":true,\"board_connected\":true,\"board_known\":true,\"board\":\"0000000000000001\",\"fen\":\"8/8/8/8/8/8/8/K7 w - - 0 1\"}");
+    scb_ui_show(UI_BOARD_SETUP);
+    if(setup_expected!=1 || !config.reconnecting) return false;
+    for(int q=0;q<64;++q) if(lv_obj_get_style_border_width(setup_tiles[q],0)) return false;
+    lv_refr_now(NULL);
+    if(!label_bounds(root())) return false;
+    /* 历史回放也使用传感器页映射，但绝不操作实物或修改历史。 */
+    scb_ui_show(UI_REVIEW);
+    for(int row=0;row<8;++row) for(int col=0;col<8;++col) {
+        int q=diagnostic_square(row,col,config.diagnostic_rotation);
+        int index=(7-q/8)*8+q%8;
+        if(lv_obj_get_x(lv_obj_get_parent(piece_images[index]))!=64+col*74 ||
+           lv_obj_get_y(lv_obj_get_parent(piece_images[index]))!=330+row*74) return false;
+    }
+    lv_refr_now(NULL);
+    if(!label_bounds(root())) return false;
+    puts("PASS: custom editor/sensor alignment, all 64 clicks, live draft mismatch borders and unavailable data.");
     puts("PASS: SQLite player creation, validation, rename, reopen, selection, delete confirmation and page bounds.");
     return true;
 }
@@ -1476,7 +1611,7 @@ static bool wait_json(const char *document, const char *path, const char *expect
         struct timespec delay = {0, 5000000};
         nanosleep(&delay, NULL);
     }
-    fprintf(stderr, "Service UI test timed out: %s=%s. State: %s\n", path, expected, bridge.state);
+    fprintf(stderr, "Service UI test timed out: %s=%s. Reply: %s\nState: %s\n", path, expected, document, bridge.state);
     return false;
 }
 bool scb_ui_service_test(void) {
@@ -1577,12 +1712,40 @@ static bool press_action(Action action, int64_t value) {
     }
     return false;
 }
+static bool feedback_test_stage(const char *value) {
+    const char *path=getenv("SCB_UI_FEEDBACK_MARKER");
+    if(!path) return false;
+    FILE *file=fopen(path,"w");
+    if(!file) return false;
+    fputs(value,file);
+    return fclose(file)==0;
+}
 bool scb_ui_custom_service_test(void) {
     if(!wait_json(bridge.state,"$.type","state") || position.custom || !press("new-game")) return false;
     if(!press("position-custom") || current!=UI_CUSTOM_EDITOR || !press("custom-presets")) return false;
     if(!press_action(A_PRESET_LOAD,1) || current!=UI_CUSTOM_EDITOR) return false;
     const char *knight="K6k/8/8/8/8/8/P7/6N1 w - - 0 1";
     if(strcmp(position.fen,knight)) return false;
+    char port[512];
+    if(!getenv("SCB_SERIAL_PORT") || !ui_json_quote(&bridge,getenv("SCB_SERIAL_PORT"),port,sizeof(port)) ||
+       !command("{\"cmd\":\"connect\",\"port\":%s}",port) || !wait_json(bridge.state,"$.board_known","1") ||
+       !wait_json(bridge.state,"$.usb_busy","0")) return false;
+    refresh_live();
+    for(int q=0;q<64;++q) if(lv_obj_get_style_border_width(custom_tiles[q],0)) return false;
+    /* 从 PTY MCU 经后台/socket 注入变化，验证真实刷新会点亮和清除红框。 */
+    char baseline[20], mismatch[20];
+    if(!ui_json_text(&bridge,bridge.state,"$.board",baseline,sizeof(baseline))) return false;
+    snprintf(mismatch,sizeof(mismatch),"%016" PRIX64,(uint64_t)(strtoull(baseline,NULL,16)^UINT64_C(1)));
+    if(!feedback_test_stage("mismatch") || !wait_json(bridge.state,"$.board",mismatch)) return false;
+    refresh_live();
+    if(lv_obj_get_style_border_width(custom_tiles[0],0)!=3) return false;
+    if(!feedback_test_stage("restore") || !wait_json(bridge.state,"$.board",baseline)) return false;
+    refresh_live();
+    for(int q=0;q<64;++q) if(lv_obj_get_style_border_width(custom_tiles[q],0)) return false;
+    if(!press_action(A_CUSTOM_PIECE,1) || !press_action(A_CUSTOM_SQUARE,56) ||
+       lv_obj_get_style_border_width(custom_tiles[0],0)!=3) return false;
+    if(!press_action(A_CUSTOM_PIECE,12) || !press_action(A_CUSTOM_SQUARE,56) ||
+       lv_obj_get_style_border_width(custom_tiles[0],0) || strcmp(position.fen,knight)) return false;
     // Clear, place, replace, erase and restore through actual native widgets.
     if(!press("custom-clear")) return false;
     const int cells[]={0,48,62,7}, choices[]={0,5,4,6};
@@ -1607,8 +1770,10 @@ bool scb_ui_custom_service_test(void) {
     if(current!=UI_SETUP || !press("choose-white") || !press_action(A_SELECT,1) || !press("use-player")) return false;
     if(!press("choose-black") || !press_action(A_SELECT,2) || !press("use-player") || !press("clock-five")) return false;
     if(!press("prepare") || current!=UI_BOARD_SETUP || !wait_json(bridge.state,"$.starting_position","custom")) return false;
+    refresh_live();
+    for(int q=0;q<64;++q) if(lv_obj_get_style_border_width(setup_tiles[q],0)) return false;
     if(!press("required-pieces") || current!=UI_REQUIRED_PIECES || !press("pieces-next") || !press("back")) return false;
-    if(!press("connect-board") || !wait_json(bridge.state,"$.board_known","1") || !wait_json(bridge.state,"$.usb_busy","0")) return false;
+    if(!wait_json(bridge.state,"$.board_known","1") || !wait_json(bridge.state,"$.usb_busy","0")) return false;
     if(!press("check-position") || !wait_json(bridge.state,"$.ready","1") || !press("verify-pieces") || !press("start-game")) return false;
     if(!wait_json(bridge.state,"$.last_move","g1f3") || current!=UI_GAME) return false;
     if(!press("end") || !press("confirm-end") || !wait_json(bridge.history,"$.total","1")) return false;

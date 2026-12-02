@@ -65,6 +65,8 @@ if(NOT DEFINED Python3_EXECUTABLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../.ve
 endif()
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME board_coordinate_mapping COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/../tests/board_coordinates_tests.py")
     add_test(NAME touch_ui_service_integration COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/../tests/ui_service_tests.py")
     add_test(NAME custom_position_ui_integration COMMAND "${Python3_EXECUTABLE}" -B

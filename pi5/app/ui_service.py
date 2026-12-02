@@ -20,6 +20,7 @@ import threading
 
 from game_store import GameStore
 from scb_link import ScbLink, DeviceError
+from board_coordinates import BoardCoordinateLink
 from ui_game import GameSession
 from ui_hardware import execute_motion, reset_fault, stopped_status, fresh_snapshot
 from led_diagnostics import LedDiagnostics
@@ -52,7 +53,7 @@ class UiCore:
     def __init__(self, store, *, link_factory=None, session=None, now=time.monotonic, automatic_motion=None):
         self.store, self.now = store, now
         self.session = session or GameSession(store, now=now)
-        self.link_factory = link_factory or (lambda port: ScbLink.open(port, exclusive=True))
+        self.link_factory = link_factory or (lambda port: BoardCoordinateLink(ScbLink.open(port, exclusive=True)))
         self.link = None
         self.io = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scb-usb")
         self.job = None
@@ -144,7 +145,9 @@ class UiCore:
             if self.session.active or self.session.paused:
                 raise ValueError("End the current game before changing the starting position")
             self.session.ready = self.session.verified = False
-            self.session.board_at = None
+            # 编辑目标不等于实体传感器数据失效：保留仍新鲜的占用供红框比较。
+            # 正式 prepare/check 仍要求新的扫描和身份确认，不能绕过开局门槛。
+            self.last_poll = -10.0
             return None
         self.session.tick_clock_only()
         self.notice = ""

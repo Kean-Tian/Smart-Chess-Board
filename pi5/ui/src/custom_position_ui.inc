@@ -67,8 +67,38 @@ static void position_reply(void) {
     if(current==UI_FEN_IMPORT && position.valid) scb_ui_show(UI_CUSTOM_EDITOR);
     else if(current==UI_FEN_IMPORT) label_value(form_error,position.message);
 }
+static void occupancy_borders(lv_obj_t **tiles, uint64_t expected, char *status, size_t size) {
+    char payload[20];
+    bool known = service_online() && state_flag("$.board_connected") && state_flag("$.board_known") &&
+        ui_json_text(&bridge,bridge.state,"$.board",payload,sizeof(payload)) &&
+        strlen(payload)==16 && strspn(payload,"0123456789abcdefABCDEF")==16;
+    uint64_t sensed = known ? strtoull(payload,NULL,16) : 0;
+    int differences = 0;
+    for(int square=0;square<64;++square) {
+        bool mismatch=known && (((expected^sensed)>>square)&1)!=0;
+        if(mismatch) ++differences;
+        if(tiles[square]) {
+            /* 只比较占用；无新鲜数据时清除红框，不能把它当成空盘。 */
+            lv_obj_set_style_border_width(tiles[square],mismatch ? 3:0,0);
+            lv_obj_set_style_border_color(tiles[square],lv_color_hex(RED),0);
+            lv_obj_set_style_border_opa(tiles[square],LV_OPA_COVER,0);
+        }
+    }
+    if(!known) snprintf(status,size,"Sensor data unavailable / connect in Board Test.");
+    else if(differences) snprintf(status,size,"Red border = occupancy mismatch (%d squares).",differences);
+    else snprintf(status,size,"Sensor occupancy matches the target.");
+}
+static void custom_sensor_refresh(char *status, size_t size) {
+    uint64_t expected=0;
+    for(int square=0;square<64;++square)
+        if(position.cells[(7-square/8)*8+square%8]!='.') expected|=UINT64_C(1)<<square;
+    occupancy_borders(custom_tiles,expected,status,size);
+}
 static void custom_editor(void) {
     shell("Custom Position", "Choose a piece, then tap a square to place or erase.");
+    /* 可主动请求同一后台串口的新扫描，不创建第二个串口连接。 */
+    scan_button=button(root(),"Scan now",480,16,208,56,false,"scan-board",A_SCAN,0,NULL);
+    lv_obj_set_style_text_font(scan_button,font(24),0);
     const char *names[]={"W K","W Q","W R","W B","W N","W P","B K","B Q","B R","B B","B N","B P","Erase"};
     for(int i=0;i<13;++i) {
         int row=i<6 ? 0:1, col=i<6 ? i:i-6;
@@ -77,7 +107,10 @@ static void custom_editor(void) {
     }
     draw_position(128,396,464,position.fen);
     for(int row=0;row<8;++row) for(int col=0;col<8;++col) {
-        lv_obj_t *b=button(root(),"",128+col*58,396+row*58,58,58,false,"custom-square",A_CUSTOM_SQUARE,row*8+col,NULL);
+        int square=diagnostic_square(row,col,config.diagnostic_rotation);
+        int index=(7-square/8)*8+square%8;
+        lv_obj_t *b=button(root(),"",128+col*58,396+row*58,58,58,false,"custom-square",A_CUSTOM_SQUARE,index,NULL);
+        custom_tiles[square]=b;
         lv_obj_set_style_bg_opa(b,LV_OPA_TRANSP,0);
         lv_obj_set_style_radius(b,0,0);
     }

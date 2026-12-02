@@ -129,3 +129,7 @@ SCB_RULES_LIBRARY="$PWD/build/mode-selection/lib/libscb_rules.dylib" ctest --tes
 ```
 
 The build-only virtual environment used here was prepared with `python3 -m venv build/led-check-venv` and `build/led-check-venv/bin/pip install 'pyserial>=3.5,<4'`. On a provisioned Pi, the existing setup environment is sufficient. Unix-socket/PTY permissions are needed for software integration; no physical device permissions are required for those tests.
+
+## Shared UI orientation
+
+Automatic and manual LED grids now use the same square-to-screen mapping as Board / Sensor Test, Custom Position, setup and review. Visible cell labels run a-h left to right and 1-8 top to bottom. Selecting a cell still sends its mapped original protocol square; firmware strip addressing is unchanged.

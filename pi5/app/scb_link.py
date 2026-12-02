@@ -159,7 +159,15 @@ class ScbLink:
         self._heartbeat = threading.Thread(target=self._heartbeat_loop, daemon=True)
         self._reader.start()
         try:
-            self.request("PING", timeout=3)
+            # USB 打开时板子可能仍在启动；只重试无副作用的 PING，不重发运动命令。
+            for attempt in range(3):
+                try:
+                    self.request("PING", timeout=3)
+                    break
+                except TimeoutError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(0.25)
         except Exception:
             self.close()
             raise
@@ -179,7 +187,7 @@ class ScbLink:
         device.port = port
         try:
             device.open()
-            time.sleep(0.5)
+            time.sleep(1.0)
             device.reset_input_buffer()
             return cls(device)
         except BaseException:

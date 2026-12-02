@@ -28,10 +28,9 @@ static void led_test_menu(void) {
     text(root(), "Command acknowledgements do not verify light or current.\n\nAll RGB channels stay within the existing 32/255 limit. No motor commands are issued.", 32, 1000, 656, 24, MUTED);
 }
 static void led_board(int y, bool interactive) {
-    /* Same orientation as draw_position: a8 top-left, a1 bottom-left.
-     * Protocol squares are logical coordinates; firmware handles strip serpentine. */
+    /* 与 Sensor Test 共用显示映射；发送给 MCU 的仍是原始逻辑格子编号。 */
     for(int row = 0; row < 8; ++row) for(int col = 0; col < 8; ++col) {
-        int index = (7-row)*8+col;
+        int index = diagnostic_square(row,col,config.diagnostic_rotation);
         char square[3] = {(char)('a'+col), (char)('8'-row), 0};
         led_tiles[index] = button(root(), square, 112+col*62, y+row*62, 60, 60, false,
                                  "", interactive ? A_LED_SQUARE : A_NONE, index, NULL);

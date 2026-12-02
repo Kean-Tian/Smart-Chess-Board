@@ -524,10 +524,51 @@ class GameSession:
             self.hint = f"Stockfish recommends {piece} {move[:2]} - {move[2:4]}" + (f", promote to {names[move[4]]}." if len(move) == 5 else ".")
             self.message = "Hint ready. Choose your own move on the board."
 
+    def board_correction(self):
+        # 根据最后接受的局面（或等待完成的合法走法）逐格说明占用差异。
+        # 只报告缺少或多出棋子的坐标，不判断棋种或颜色。
+        if not self.active or self.motion_active or not (self.restore or self.paused or self.pending or self.ambiguous):
+            return None
+        if not self.fresh() or self.game is None:
+            return {"available": False, "missing": [], "unexpected": [],
+                    "text": "Board data unavailable. Reconnect and scan before correcting the position."}
+        target = fen_board(self.game.fen())
+        expected = occupancy(target)
+        completing = bool(self.pending and not self.restore and not self.paused)
+        if completing:
+            expected = expected_occupancy(self.game.fen(), self.pending)
+        missing, unexpected, steps = [], [], []
+        for q in range(64):
+            name = chr(97+q%8)+str(q//8+1)
+            if (expected >> q) & 1 and not (self.mask >> q) & 1:
+                missing.append(name)
+                # 只显示坐标，不推断或要求具体棋种。
+                if completing:
+                    steps.append(f"{name}: missing piece - complete the displayed move to this square.")
+                else:
+                    steps.append(f"{name}: missing piece - place a piece on {name}.")
+            elif (self.mask >> q) & 1 and not (expected >> q) & 1:
+                unexpected.append(name)
+                steps.append(f"{name}: unexpected piece - remove the piece from {name}.")
+        if not steps:
+            return None
+        ambiguous = self.ambiguous and not self.restore and not self.paused
+        title = ("Finish the requested move:" if completing else
+                 "Differences from the last accepted position:" if ambiguous else
+                 "Restore the last accepted position:")
+        text = title+"\n"+"\n".join(steps)+"\nSensors check occupancy only; confirm piece types and colors yourself."
+        if ambiguous:
+            text += "\nRestore these squares, or finish the move and use Confirm move for validation."
+        elif not completing:
+            text += "\nPlay remains blocked until the board matches. If paused, press Resume after correction."
+        return {"available": True, "target": "pending_move" if completing else "accepted_position",
+                "missing": missing, "unexpected": unexpected, "text": text}
+
     def state(self):
         # 整理 UI 需要的状态；这里返回数据，不直接修改界面控件。
         return {"active": self.active, "paused": self.paused, "ready": self.ready and self.fresh(),
                 "verified": self.verified, "synced": self.synchronized(), "restore": self.restore,
+                "board_correction": self.board_correction(),
                 "game_id": self.game_id, "mode": self.mode, "minutes": self.minutes,
                 "initial_fen": self.initial_fen, "starting_position": self.starting_position,
                 "fen": self.game.fen() if self.game else "", "white": self.white["name"] if self.white else "",

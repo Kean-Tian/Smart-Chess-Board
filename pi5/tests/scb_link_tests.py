@@ -64,6 +64,27 @@ class FakeSerial:
 
 
 class LinkTests(unittest.TestCase):
+    def test_startup_retries_only_ping_after_timeout(self):
+        serial = FakeSerial()
+        with patch.object(ScbLink, "request", side_effect=[TimeoutError("booting"), Frame("ACK", 1, "PING")]) as request, \
+                patch("scb_link.time.sleep"):
+            link = ScbLink(serial)
+            try:
+                self.assertEqual(request.call_count, 2)
+                for call in request.call_args_list:
+                    self.assertEqual(call.args, ("PING",))
+            finally:
+                link.close()
+
+    def test_startup_retry_limit_closes_port(self):
+        serial = FakeSerial()
+        with patch.object(ScbLink, "request", side_effect=TimeoutError("not responding")) as request, \
+                patch("scb_link.time.sleep"):
+            with self.assertRaises(TimeoutError):
+                ScbLink(serial)
+        self.assertEqual(request.call_count, 3)
+        self.assertTrue(serial.closed)
+
     def test_terminal_commands_accept_lowercase_but_reject_escape_bytes(self):
         for text, expected in [('scan', 'SCAN'), (' ScAn\t ', 'SCAN'),
                                ('goto e2', 'GOTO e2'), (' quit ', 'QUIT'), (' ', '')]:
@@ -230,7 +251,7 @@ runpy.run_path(str(root / "pi5/app/scb_link.py"), run_name="__main__")
                 patch.object(ScbLink, "__init__", return_value=None) as initialize:
             ScbLink.open("test-uart-port")
         factory.assert_called_once_with(baudrate=115200, timeout=0.1, write_timeout=1)
-        settle.assert_called_once_with(0.5)
+        settle.assert_called_once_with(1.0)
         device.reset_input_buffer.assert_called_once()
         initialize.assert_called_once_with(device)
 

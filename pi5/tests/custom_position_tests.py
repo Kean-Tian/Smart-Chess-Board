@@ -240,7 +240,13 @@ class SessionTests(unittest.TestCase):
             result=core.handle({'cmd':'position_validate','fen':KNIGHT,'revision':7})
             self.assertTrue(result['valid']);self.assertEqual(result['revision'],7)
             self.assertFalse(core.handle({'cmd':'position_validate','fen':'bad'})['valid'])
+            board_at=s.board_at
             core.handle({'cmd':'position_edit'});self.assertFalse(s.ready);self.assertFalse(s.verified)
+            self.assertEqual(s.board_at,board_at)
+            self.assertTrue(s.fresh())  # Draft edits must not hide current mismatch feedback.
+            self.prepare()
+            self.assertFalse(s.fresh())  # Preparing the actual game still requires a new scan.
+            with self.assertRaises(ValueError):s.start(True)
             self.assertEqual(self.store.history()['total'],0)
             self.assertEqual(core.state()['position_presets'][1]['name'],'Basic Knight Practice')
         finally: core.close()

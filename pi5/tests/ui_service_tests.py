@@ -24,6 +24,9 @@ from scb_link import Frame
 from ui_game import START_OCCUPANCY
 
 
+from board_coordinates import rank_mask, square_names
+
+
 class EmulatedMcu:
     def __init__(self):
         self.master, self.slave = pty.openpty()
@@ -57,19 +60,19 @@ class EmulatedMcu:
                 ident, command = match[1].decode(), match[2].decode()
                 self.commands.append(command)
                 if command == "SCAN":
-                    self.send(f"BOARD {self.mask:016X}\nACK {ident} SCAN\n")
+                    self.send(f"BOARD {rank_mask(self.mask):016X}\nACK {ident} SCAN\n")
                 elif command == "TIMING":
                     self.send(f"TIMING {ident} frames=500 frame_us=10000 max_us=11000 misses=0 debounce_us=10000\n")
                 elif command == "STATUS":
                     self.send(f"STATUS {ident} armed=0 moving=0 magnet=0 origin=0 steps=0 polarity=HIGH fault=NONE\n")
                 elif command == "SNAPSHOT":
-                    self.send(f"SNAPSHOT {ident} occupy={self.mask:016X} frame=100 fault=NONE\n")
+                    self.send(f"SNAPSHOT {ident} occupy={rank_mask(self.mask):016X} frame=100 fault=NONE\n")
                 else:
                     self.send(f"ACK {ident} {command}\n")
 
     def move_e2e4(self):
         self.mask = (self.mask & ~(1 << 12)) | (1 << 28)
-        self.send(f"BOARD {self.mask:016X}\nEVENT MOVE e2e4\n")
+        self.send(f"BOARD {rank_mask(self.mask):016X}\nEVENT MOVE e7e5\n")
 
     def close(self):
         self.done.set()

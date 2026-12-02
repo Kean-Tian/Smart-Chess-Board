@@ -40,7 +40,7 @@ Create players in that library through the existing Players page. This is option
 
 ## Manual editor and FEN import
 
-- Palette **W K/Q/R/B/N/P**, **B K/Q/R/B/N/P** and **Erase** selects a piece; tapping a board square places/replaces/removes it. The board reuses the game/replay renderer, with rank 8 at the top and a1 at lower-left.
+- Palette **W K/Q/R/B/N/P**, **B K/Q/R/B/N/P** and **Erase** selects a piece; tapping a board square places/replaces/removes it. The board reuses the game/replay renderer, with the same orientation as Board / Sensor Test: rows 8-1 from top to bottom and columns a-h from left to right.
 - **Clear Board** resets to an empty draft, White to move, rights `-`, en passant `-`, halfmove 0, fullmove 1. It must be completed/validated before use. **Standard** explicitly loads the full orthodox standard FEN including its castling rights. Placing a king/rook on its home square never grants castling rights by itself.
 - White/Black controls choose the active side. **Advanced** sets each castling right, en passant and the two counters with the existing native touchscreen keyboard. Settings remain draft data until validated.
 - **Import FEN** accepts all six fields using the on-screen keyboard (or the existing desktop paste path). A failed import shows an error and preserves the prior editor board. Successful import updates placement and every FEN parameter together.
@@ -160,3 +160,29 @@ cmake -S pi5 -B build/custom-rules-debug -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FL
 cmake --build build/custom-rules-debug -j 4
 SCB_RULES_LIBRARY="$PWD/build/custom-rules-debug/lib/libscb_rules.dylib" python3 -B pi5/tests/custom_position_tests.py
 ```
+
+## Custom editor alignment and live occupancy borders
+
+Custom Position now uses the exact `diagnostic_square()` mapping from Board / Sensor Test for piece placement, image positions and touch targets. Columns are a-h from left to right and rows are 8-1 from top to bottom, matching that page. FEN storage and game/rules coordinates are unchanged; only the editor display is aligned. Setup, saved-position/review and LED grids now use that same display mapping as well.
+
+With a board already connected through Board / Sensor Test, the editor uses the same backend's fresh 64-square occupancy. A red border marks each missing or unexpected occupied square relative to the **current local draft**, not a previously prepared game position. Borders refresh with backend updates and local edits, and clear when matched. Disconnected, stale, malformed or unknown data clears mismatch borders and explicitly shows unavailable; a valid empty board still produces missing-piece borders. Hall sensors do not verify piece identities/colors.
+
+No second serial reader, motion/LED command or database migration is introduced. Native tests cover all 64 edit/tap/image locations, missing and unexpected pieces, draft edits, matching occupancy and invalid/stale/disconnected data. Socket/PTY integration checks the editor with live backend occupancy while preserving custom setup, move acceptance and saved replay. Physical Pi alignment still needs the four-corner and interior-square check.
+
+### Setup/check page coverage
+
+The subsequent **Set up the board** page (and **Board connection** when reconnecting) now also uses the Sensor Test mapping and a-h / 1-8 display labels. Transparent overlays above piece images mark missing/unexpected occupancy in red. They compare against the exact target FEN drawn on that page: selected custom/standard start, or the last accepted live position during reconnection. This is shared comparison logic with the editor. Valid empty data is compared normally; unavailable/stale/malformed data clears borders and reports unavailable. Readiness and manual piece-identity confirmation gates remain in the backend.
+
+Regression tests cover all 64 setup image/overlay locations, missing and unexpected occupancy, clearing on match/disconnect, and reconnecting against the accepted position rather than the editor draft.
+
+### Continuous feedback and all-board alignment
+
+All UI grids now share the Sensor Test display mapping: custom editing, standard/custom setup, reconnect target, saved/current-position review, and automatic/manual LED test grids. Protocol/FEN/database squares retain their identities; only their screen positions change together.
+
+Editing a draft still clears readiness and piece-identity confirmation, but no longer invalidates a sensor snapshot that is still fresh. It requests another normal background poll. Preparing the actual game still invalidates the previous scan, preserving the start gate. Custom Position includes a Scan now control using the existing backend/USB owner.
+
+Tests cover real PTY -> service -> socket -> editor mismatch arrival and clearing, in addition to 64-cell mapping and unavailable-data cases. `--snapshots DIR` produces explicitly isolated/simulated `custom-mismatch`, `custom-matched`, `custom-unavailable` and `setup-mismatch` renders; normal UI never loads these fixtures. Rendered-pixel inspection confirms borders on the expected two cells in mismatched fixtures and no borders for matched/unavailable fixtures.
+
+### Standard board coordinates
+
+All UI boards use a1 at bottom-left, h1 at bottom-right, a8 at top-left and h8 at top-right. The UI service wraps its real USB link with `board_coordinates.BoardCoordinateLink`: legacy MCU row numbers are reversed once on input and square-bearing LED/motion commands are reversed on output. Sensor detections keep their physical screen cells. FEN, game rules and saved positions retain standard chess coordinates. Direct `scb_link.py` console output continues to show raw MCU numbering. Deploy the Python adapter and UI together; updating only the UI would misalign sensing and targets. No firmware change is required.

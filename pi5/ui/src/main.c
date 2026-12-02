@@ -272,6 +272,14 @@ int main(int argc, char **argv) {
             fprintf(map, ",\"%s\":", variants[i]);
             scb_ui_write_hotspots(map);
         }
+        const char *feedback_names[]={"custom-mismatch","custom-matched","custom-unavailable","setup-mismatch"};
+        const int feedback_states[]={2,1,0,2};
+        for(int i=0;i<4;++i) {
+            scb_ui_preview_feedback(i==3 ? UI_BOARD_SETUP:UI_CUSTOM_EDITOR,feedback_states[i]);
+            snprintf(path,sizeof(path),"%s/%s.ppm",snapshots,feedback_names[i]);
+            if(!save_ppm(path)) { fclose(map); return 1; }
+            fprintf(map,",\"%s\":",feedback_names[i]); scb_ui_write_hotspots(map);
+        }
         fputs("}}\n", map); fclose(map);
         puts("Rendered all portrait screens using the native LVGL UI."); return 0;
     }

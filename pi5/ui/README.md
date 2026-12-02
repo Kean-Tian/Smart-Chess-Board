@@ -151,7 +151,7 @@ UI AI requests run in a separate worker, with an 8-second HTTP timeout, one atte
 
 ## Fixed Board / Sensor Test view
 
-The diagnostic display uses the final alignment patches supplied for the Pi Terminal: fixed rotation, vertical correction and four-corner diagonal correction. The rotation control is hidden. Columns are a-h from left to right; rows are 1-8 from top to bottom. Tapping a cell shows both its PCB display coordinate and the original Sensor coordinate. Firmware masks, LED addressing and game/replay coordinates are unchanged.
+The diagnostic display uses the final alignment patches supplied for the Pi Terminal: fixed rotation, vertical correction and four-corner diagonal correction. The rotation control is hidden. Columns are a-h from left to right; rows are 8-1 from top to bottom. Tapping a cell shows both its PCB display coordinate and the original Sensor coordinate. Firmware masks, LED addressing and game/replay coordinates are unchanged.
 
 This version reconstructs those supplied patches; the Pi was unreachable when committing it. Software tests check the mapping, but the final physical alignment must still be verified on the Pi using all four corners and interior squares.
 
@@ -164,3 +164,13 @@ This version reconstructs those supplied patches; the Pi was unreachable when co
 **New game** now has **Traditional** (default) and **Custom Mode**, independently of the existing PvP / offline PvC / Coaching choices. Custom Mode includes a touchscreen piece editor, six-field FEN import, optional advanced parameters and **Preset Positions**. Select **Basic Knight Practice** to load White Ka8/Pa2/Ng1 and Black Kh8 automatically, then validate and continue through normal physical occupancy and piece-identity confirmation. These are real playable games saved/reviewed through the existing GameStore, not scripted demonstrations.
 
 See [CUSTOM_POSITIONS.md](CUSTOM_POSITIONS.md) for the complete touchscreen procedure, rules validation, adding presets, build/test results and scoped rollback. Rebuild with `sh pi5/ui/setup.sh` for this update: the new validated FEN API requires both the rules library and UI. Existing database schema/version and records are preserved.
+
+## Shared chessboard view and custom occupancy feedback
+
+Every UI chessboard uses Board / Sensor Test as its display-coordinate reference, including Custom Position, Set up the board, reconnection, saved-position/history review, and automatic/manual LED grids. The labels run a-h left to right and 1-8 top to bottom. Internal FEN, stored moves and firmware addresses are not rotated or renamed.
+
+Custom editing and setup compare current target occupancy with fresh sensor reports. Red borders identify missing and unexpected pieces; matching, disconnected, invalid or stale data clears old borders. Unavailable data is explicitly labeled rather than treated as an empty board. These checks verify presence only. Custom Position has Scan now, which shares the existing backend connection. Draft edits preserve fresh readings while clearing start readiness; actual game preparation still requires a new scan.
+
+### Standard board coordinates
+
+All UI boards use a1 at bottom-left, h1 at bottom-right, a8 at top-left and h8 at top-right. The UI service wraps its real USB link with `board_coordinates.BoardCoordinateLink`: legacy MCU row numbers are reversed once on input and square-bearing LED/motion commands are reversed on output. Sensor detections keep their physical screen cells. FEN, game rules and saved positions retain standard chess coordinates. Direct `scb_link.py` console output continues to show raw MCU numbering. Deploy the Python adapter and UI together; updating only the UI would misalign sensing and targets. No firmware change is required.
