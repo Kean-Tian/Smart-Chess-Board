@@ -120,20 +120,15 @@ static void custom_editor(void) {
         lv_obj_set_style_bg_opa(b,LV_OPA_TRANSP,0);
         lv_obj_set_style_radius(b,0,0);
     }
-    button(root(),"White to move",32,912,320,56,position.side=='w',"custom-white",A_CUSTOM_TURN,'w',NULL);
-    button(root(),"Black to move",368,912,320,56,position.side=='b',"custom-black",A_CUSTOM_TURN,'b',NULL);
-    button(root(),"Clear Board",32,986,208,60,false,"custom-clear",A_CUSTOM_CLEAR,0,NULL);
-    button(root(),"Standard",256,986,208,60,false,"custom-standard",A_CUSTOM_STANDARD,0,NULL);
-    button(root(),"Advanced",480,986,208,60,false,"custom-advanced",A_NAV,UI_POSITION_ADVANCED,"position-advanced");
-    lv_obj_t *presets=button(root(),"Presets",32,1060,152,60,false,"custom-presets",A_NAV,UI_POSITION_PRESETS,"position-presets");
-    lv_obj_t *import=button(root(),"Import FEN",200,1060,152,60,false,"custom-fen",A_NAV,UI_FEN_IMPORT,"fen-import");
-    lv_obj_t *validate=button(root(),"Validate",368,1060,152,60,false,"custom-validate",A_CUSTOM_VALIDATE,0,NULL);
-    lv_obj_t *save=button(root(),"Save as Preset",536,1060,152,60,false,"custom-save-preset",A_PRESET_SAVE,0,NULL);
-    lv_obj_t *controls[]={presets,import,validate,save};
-    for(int i=0;i<4;++i) lv_obj_set_style_text_font(controls[i],font(20),0);
-    button(root(),"Continue to game settings",32,1136,656,64,true,"custom-continue",A_CUSTOM_VALIDATE,1,"setup");
-    status_label=text(root(),position.message[0] ? position.message : "White/Black pieces shown above. Physical pieces are verified next.",32,1212,656,20,MUTED);
-    lv_obj_set_height(status_label,54); lv_label_set_long_mode(status_label,LV_LABEL_LONG_DOT);
+    /* 精简编辑页：保留摆棋与预设操作，较大的按钮方便触摸。 */
+    button(root(),"Clear Board",32,912,320,64,false,"custom-clear",A_CUSTOM_CLEAR,0,NULL);
+    button(root(),"Presets",368,912,320,64,false,"custom-presets",A_NAV,UI_POSITION_PRESETS,"position-presets");
+    button(root(),"Import FEN",32,992,320,64,false,"custom-fen",A_NAV,UI_FEN_IMPORT,"fen-import");
+    button(root(),"Validate",368,992,320,64,false,"custom-validate",A_CUSTOM_VALIDATE,0,NULL);
+    button(root(),"Save as Preset",32,1072,656,64,false,"custom-save-preset",A_PRESET_SAVE,0,NULL);
+    button(root(),"Continue to game settings",32,1152,656,72,true,"custom-continue",A_CUSTOM_VALIDATE,1,"setup");
+    status_label=text(root(),position.message[0] ? position.message : "White/Black pieces shown above. Physical pieces are verified next.",32,1236,656,20,MUTED);
+    lv_obj_set_height(status_label,40); lv_label_set_long_mode(status_label,LV_LABEL_LONG_DOT);
 }
 static void input_focus(lv_event_t *event) {
     name_input=lv_event_get_target(event);

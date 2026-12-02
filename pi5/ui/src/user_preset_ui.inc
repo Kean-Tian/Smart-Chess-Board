@@ -113,11 +113,20 @@ static void preset_action(Hit hit) {
             position.preset_section=(int)hit.value;position.preset_offset=0;
             preset_request_list();scb_ui_show(UI_POSITION_PRESETS);break;
         case A_PRESET_RENAME:
-            if(position.preset_section && !position.preset_loading) preset_dialog(true,(int)hit.value);break;
+            if(position.preset_section && !position.preset_loading) {
+                preset_dialog(true,(int)hit.value);
+            }
+            break;
         case A_PRESET_DELETE:
-            if(position.preset_section && !position.preset_loading) preset_delete_dialog((int)hit.value);break;
+            if(position.preset_section && !position.preset_loading) {
+                preset_delete_dialog((int)hit.value);
+            }
+            break;
         case A_PRESET_CANCEL:
-            if(!position.preset_pending) scb_ui_show(current);break;
+            if(!position.preset_pending) {
+                scb_ui_show(current);
+            }
+            break;
         case A_PRESET_SUBMIT: {
             if(position.preset_pending || !position.preset_dialog) break;
             char name[100],fen[450],ident[100];

@@ -1940,8 +1940,9 @@ bool scb_ui_custom_service_test(void) {
     if(!press_action(A_PRESET_DELETE,0) || !wait_preset_ui(3,false) || !press("preset-cancel")) return false;
     if(!press_action(A_PRESET_LOAD,0) || strcmp(position.fen,knight)) return false;
     // Editing a loaded preset and Save as Preset always creates a new entry.
-    if(!press("custom-black") || !press("custom-save-preset") || !wait_preset_ui(1,false)) return false;
-    lv_textarea_set_text(name_input,"Black Practice");
+    if(!press_action(A_CUSTOM_PIECE,5) || !press_action(A_CUSTOM_SQUARE,40) ||
+       !press("custom-save-preset") || !wait_preset_ui(1,false)) return false;
+    lv_textarea_set_text(name_input,"Edited Practice");
     if(!press("preset-submit") || !wait_preset_ui(0,false) || !press("custom-presets") || !wait_preset_ui(0,true)) return false;
     if(ui_json_int(&bridge,bridge.presets,"$.total",0)!=2 || !press_action(A_PRESET_DELETE,1) || !wait_preset_ui(3,false)) return false;
     if(!press("preset-submit") || !wait_preset_ui(0,true) || ui_json_int(&bridge,bridge.presets,"$.total",0)!=1) return false;
@@ -1975,8 +1976,10 @@ bool scb_ui_custom_service_test(void) {
     if(!press_action(A_CUSTOM_PIECE,1) || !press_action(A_CUSTOM_SQUARE,62) || position.cells[62]!='Q') return false;
     if(!press_action(A_CUSTOM_PIECE,12) || !press_action(A_CUSTOM_SQUARE,62) || position.cells[62]!='.') return false;
     if(!press_action(A_CUSTOM_PIECE,4) || !press_action(A_CUSTOM_SQUARE,62) || strcmp(position.fen,knight)) return false;
-    if(!press("custom-black") || position.side!='b' || !press("custom-white")) return false;
-    if(!press("custom-advanced") || !press("advanced-apply") || strcmp(position.fen,knight)) return false;
+    /* Removed controls must not remain as invisible hit targets. */
+    for(unsigned i=0;i<hit_count;++i)
+        if(hits[i].action==A_CUSTOM_TURN || hits[i].action==A_CUSTOM_STANDARD ||
+           !strcmp(hits[i].id,"custom-advanced")) return false;
     if(!press("custom-fen")) return false;
     lv_textarea_set_text(name_input,"invalid FEN");
     if(!press("fen-apply") || !wait_json(bridge.position,"$.valid","0") || current!=UI_FEN_IMPORT || strcmp(position.fen,knight)) return false;
