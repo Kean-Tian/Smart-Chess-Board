@@ -531,6 +531,9 @@ class UiCore:
             self.latch_fault("Motion interrupted by game pause or expiry")
         if self.session.active and not self.session.paused:
             self.session.maybe_search()
+        self.session.refresh_computer_feedback(allowed=not (
+            self.fault or self.led_diagnostics.owned or self.motor_diagnostics.owned
+            or self.motion_job is not None or self.session.motion_active))
         self.feedback_update()
         self.led_diagnostics.update(self.link, normal_busy=self.led_job is not None)
         self.motor_diagnostics.update(self.link)

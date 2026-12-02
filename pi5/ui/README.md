@@ -41,6 +41,31 @@ Pages omit the team-name header, LOCAL UI badge and physical-board footer.
 
 Manual execution remains the default. In computer mode, open **Computer move / instructions** and follow the real Stockfish move manually. Instructions describe removals, moving a second piece and replacing a pawn where required. Replacement acceptance requires both matching occupancy and explicit confirmation of the specified piece.
 
+While waiting for a verified computer move to be executed manually, the board
+shows its source in blue and destination in green immediately, independently of
+Human Player Guidance and the selected human color. The pattern stays during
+piece lifting and placement. Illegal-move warnings take priority; restoring the
+accepted position restores the still-pending computer instruction. Pause,
+disconnection, stale data, diagnostics and actual automatic motion suppress the
+pending instruction. LEDs alone never accept a move. Automated Movement ON with
+the existing closed readiness gate still uses these manual instructions.
+
+After this change is published, close the current application normally, then
+update from the repository directory on the Pi (no firmware flash is needed):
+
+```sh
+git pull --ff-only origin main
+sh pi5/ui/setup.sh
+sh pi5/start.sh ui
+```
+
+Physical verification: start Vs computer with Human Player Guidance OFF, confirm
+the blue/green squares match **Computer move / instructions** before lifting,
+then verify lift, complete placement, illegal execution/restoration and pause.
+Repeat with the other human color and a Custom starting position. Software tests
+use native rules, temporary databases and simulated inputs; they do not establish
+physical LED colors, mapping or illumination timing.
+
 **Automated Movement** is a separate Vs computer preference in New game and Current game, default OFF for a new game. It applies to either human color and all starting positions, independently of Human Player Guidance. Changing it never starts motion, changes the position or interrupts a movement in progress. ON currently displays **Not ready. Use manual computer-move instructions.** The backend execution gate remains closed pending verified motor integration, calibration and collision-free paths, even with the legacy `SCB_AUTOMATIC_MOTION=1` opt-in. Keep executing computer moves manually.
 
 The existing future execution interfaces remain: validate a simple computer move, check calibration/status, approach with GOTO, transfer with MOVE, wait for DONE, request a new SNAPSHOT and commit only if expected occupancy matches. Failures stop/pause without retry or acceptance. Captures, castling, en passant and promotion remain manual; no path planning or firmware algorithm was added. Motion integration regressions use a clearly labelled, test-only readiness fixture and simulated actuators; production readiness cannot be enabled by a UI request or environment flag.

@@ -62,6 +62,10 @@ class GameSession:
         self.motion_active = False
         self.motion_move = ""
         self.feedback_command = "LED_CLEAR"
+        # Pending execution and accepted feedback share a wire command, not ownership.
+        self._computer_instruction = None
+        self._computer_mark = None
+        self._computer_feedback_allowed = True
         # Private occupancy evidence; never used to accept a move or infer identity.
         self._guide_position = None
         self._guide_mask = self._guide_at = None
@@ -87,6 +91,34 @@ class GameSession:
         self.legal_source, self.legal_destinations = "", []
         if self.feedback_command.startswith("GUIDE "):
             self.feedback_command = "LED_CLEAR"
+
+    def _clear_computer_feedback(self):
+        if self._computer_mark and self.feedback_command == self._computer_mark:
+            self.feedback_command = "LED_CLEAR"
+        self._computer_mark = None
+
+    def refresh_computer_feedback(self, *, allowed=None):
+        """Publish verified execution instructions without accepting a move."""
+        if allowed is not None:
+            self._computer_feedback_allowed = allowed
+        key = self._computer_instruction
+        if key is None:
+            return
+        current = (self.generation, self.game.fen(), self.computer_move)
+        if key != current or not self.active or self.mode != "pvc" or self.game.fen().split()[1] == self.human:
+            self._clear_computer_feedback()
+            self._computer_instruction = None
+            return
+        if (not self._computer_feedback_allowed or self.paused or not self.fresh()
+                or self.restore or self.motion_active):
+            self._clear_computer_feedback()
+            return
+        if self.feedback_command.endswith(" ILLEGAL"):
+            self._clear_computer_feedback()
+            return
+        move = key[2]
+        self._computer_mark = f"MARK {move[:2]} {move[2:4]} LEGAL"
+        self.feedback_command = self._computer_mark
 
     def _reset_guidance(self):
         self._guide_position = None
@@ -170,6 +202,7 @@ class GameSession:
         if self.active and not self.paused and not self.fresh():
             self.pause("Board data is stale. Reconnect and restore the current position.")
         self.poll_search()
+        self.refresh_computer_feedback()
 
     def clock_values(self):
         return tuple(None if value is None else max(0, round(value)) for value in self.clocks)
@@ -177,6 +210,7 @@ class GameSession:
     def connection(self, connected):
         self.connected = connected
         if not connected:
+            self._clear_computer_feedback()
             self._reset_guidance()
             self.ready = self.verified = False
             self.board_at = None
@@ -234,6 +268,8 @@ class GameSession:
         self.automated_movement = automated_movement if mode == "pvc" else False
         self.motion_active, self.motion_move = False, ""
         self.feedback_command = "LED_CLEAR"
+        self._computer_instruction = None
+        self._computer_mark = None
         self._reset_guidance()
         self.coaching = {"w": coach_white is True, "b": coach_black is True} if mode == "coach" else {"w": False, "b": False}
         self.legal_source, self.legal_destinations, self.ambiguous = "", [], False
@@ -308,6 +344,7 @@ class GameSession:
         elif self.pending and not self.paused:
             self.commit(self.pending)
         self._observe_guidance()
+        self.refresh_computer_feedback()
 
     def event(self, payload):
         if not self.active or self.paused or self.motion_active or self.committed_generation == self.board_generation:
@@ -423,6 +460,7 @@ class GameSession:
             raise ValueError("Automatic motion requires a validated simple computer move and a synchronized board")
         self._reset_guidance()
         self.motion_active, self.motion_move = True, move
+        self._clear_computer_feedback()
         self.feedback_command = "LED_CLEAR"
         self.message = "Automatic motion in progress. Human moves are blocked."
 
@@ -455,6 +493,7 @@ class GameSession:
         if not choices:
             self.pending = None
             self.restore = True
+            self._clear_computer_feedback()
             if len(move) >= 4:
                 self.feedback_command = f"MARK {move[:2]} {move[2:4]} ILLEGAL"
             self.message = "Illegal move. Restore the last accepted position; use View current position to check it."
@@ -468,6 +507,7 @@ class GameSession:
         if self.mode == "pvc" and self.game.fen().split()[1] != self.human:
             if not self.computer_move or move != self.computer_move:
                 self.restore = True
+                self._clear_computer_feedback()
                 self.message = "Restore the board, then execute the displayed computer move."
                 return False
         if len(move) == 5 and not explicit:
@@ -502,6 +542,9 @@ class GameSession:
             raise
         self.game.close()
         self.game = candidate
+        # Relinquish ownership before assigning the identical accepted MARK.
+        self._computer_instruction = None
+        self._computer_mark = None
         self.last_move, self.pending = move, None
         self.ambiguous = False
         self.legal_source, self.legal_destinations = "", []
@@ -534,6 +577,7 @@ class GameSession:
         if not self.active:
             raise ValueError("There is no active game")
         self._reset_guidance()
+        self._clear_computer_feedback()
         if not self.paused:
             self.paused = True
             self.store.checkpoint(self.game_id, self.clock_values(), "paused", reason)
@@ -553,6 +597,7 @@ class GameSession:
         self.restore = self.ambiguous = False
         self.last_tick = self.now()
         self.message = "Game resumed."
+        self.refresh_computer_feedback()
         self._observe_guidance()
         self.maybe_search()
 
@@ -570,6 +615,8 @@ class GameSession:
         self.generation += 1
         self.pending = None
         self.promotions = []
+        self._computer_instruction = None
+        self._computer_mark = None
         self.feedback_command = "LED_CLEAR"
         self._reset_guidance()
 
@@ -641,6 +688,8 @@ class GameSession:
             return
         if role == "computer":
             self.computer_move = move
+            self._computer_instruction = (*key, move)
+            self.refresh_computer_feedback()
             self.message = f"Computer move: {move}. Execute it on the physical board."
         elif role == "coach":
             side = "White" if self.game.fen().split()[1] == "w" else "Black"
@@ -721,6 +770,8 @@ class GameSession:
                 "moves": self.game.move_history[-8:] if self.game else []}
 
     def close(self):
+        self._clear_computer_feedback()
+        self._computer_instruction = None
         self._reset_guidance()
         if self.active:
             self.tick_clock_only()

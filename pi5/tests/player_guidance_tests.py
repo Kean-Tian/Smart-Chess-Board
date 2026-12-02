@@ -147,7 +147,8 @@ class PlayerGuidanceTests(unittest.TestCase):
         self.assertIs(s.search, future); self.assertEqual(s.search_key, key)
         self.assertFalse(s.guidance); future.set_result('e2e4'); s.poll_search()
         self.assertEqual(s.computer_move, 'e2e4')
-        self.assertEqual(s.feedback_command, 'LED_CLEAR')
+        self.assertEqual(s.feedback_command, 'MARK e2 e4 LEGAL')
+        self.assertEqual(s.game.move_history, [])
 
     def test_custom_builtin_and_saved_positions(self):
         for fen, saved, source in ((PRESETS[1]['fen'], False, 'g1'), (COMPACT, True, 'a1')):
