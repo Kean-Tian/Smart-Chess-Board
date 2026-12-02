@@ -493,6 +493,8 @@ static void board_setup(void) {
           "Target layout / sensors detect presence, not piece type.");
     text(root(), mode_titles[config.mode], 32, 252, 656, 20, MUTED);
     button(root(), "Pieces / differences", 368, 860, 320, 48, false, "required-pieces", A_NAV, UI_REQUIRED_PIECES, "required-pieces");
+    if(position.custom && !config.reconnecting)
+        text(root(), "White: white piece\nPurple: black | Red: remove", 32, 858, 320, 20, MUTED);
     /* 此处是开局连接，独立 Board test 页复用同一个后台连接。 */
     port_dropdown = lv_dropdown_create(root());
     lv_obj_set_pos(port_dropdown, 32, 300);
@@ -1337,6 +1339,11 @@ void scb_ui_show(UiScreen screen) {
          * Test for reconnection; backend ownership still blocks gameplay. */
     }
     bool entering_presets=screen==UI_POSITION_PRESETS && current!=screen;
+    /* Page visibility only: backend still gates on the prepared FEN, fresh
+     * occupancy, idle hardware and absence of a started/paused game. */
+    if(current == UI_BOARD_SETUP || screen == UI_BOARD_SETUP)
+        command("{\"cmd\":\"setup_leds\",\"enabled\":%s}",
+                screen == UI_BOARD_SETUP && position.custom && !state_flag("$.active") ? "true" : "false");
     position.preset_dialog=0;
     position.preset_pending=false;
     position.preset_error=position.preset_submit=position.preset_cancel=NULL;
@@ -2021,13 +2028,17 @@ bool scb_ui_custom_service_test(void) {
     if(!press("choose-black") || !press_action(A_SELECT,2) || !press("use-player") || !press("clock-five")) return false;
     if(!press("setup-guidance") || !config.guidance[0] || config.guidance[1]) return false;
     if(!press("prepare") || current!=UI_BOARD_SETUP || !wait_json(bridge.state,"$.starting_position","custom")) return false;
+    if(!wait_json(bridge.state,"$.setup_leds.active","1")) return false;
     if(!wait_json(bridge.state,"$.guidance_white","1") || state_flag("$.guidance_black")) return false;
     refresh_live();
     for(int q=0;q<64;++q) if(lv_obj_get_style_border_width(setup_tiles[q],0)) return false;
-    if(!press("required-pieces") || current!=UI_REQUIRED_PIECES || !press("pieces-next") || !press("back")) return false;
+    if(!press("required-pieces") || current!=UI_REQUIRED_PIECES ||
+       !wait_json(bridge.state,"$.setup_leds.active","0") || !press("pieces-next") || !press("back")) return false;
+    if(!wait_json(bridge.state,"$.setup_leds.active","1")) return false;
     if(!wait_json(bridge.state,"$.board_known","1") || !wait_json(bridge.state,"$.usb_busy","0")) return false;
     if(!press("check-position") || !wait_json(bridge.state,"$.ready","1") || !press("verify-pieces") || !press("start-game")) return false;
     if(!wait_json(bridge.state,"$.last_move","g1f3") || current!=UI_GAME) return false;
+    if(state_flag("$.setup_leds.active")) return false;
     if(!press("end") || !press("confirm-end") || !wait_json(bridge.history,"$.total","1")) return false;
     if(!press("review-game") || !wait_json(bridge.review,"$.fen",knight)) return false;
     if(!press("next-move") || !wait_json(bridge.review,"$.move","g1f3")) return false;

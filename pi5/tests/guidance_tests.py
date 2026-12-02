@@ -62,6 +62,7 @@ class FeedbackProbe:
         def submit(call):
             future = Future(); future.set_result(call()); return future
         self.core = SimpleNamespace(led_job=None, led_context=None, led_sent='',
+            setup_leds=None, setup_pending=False,
             led_diagnostics=SimpleNamespace(owned=False), fault='',
             led_io=SimpleNamespace(submit=submit), session=session,
             link=SimpleNamespace(request=lambda cmd, **kw: self.sent.append(cmd)))
@@ -355,6 +356,7 @@ class GuidanceTests(unittest.TestCase):
             with self.subTest(latest=latest):
                 sent = []; executor = Executor()
                 core = SimpleNamespace(led_job=None, led_context=None, led_sent='LED_CLEAR',
+                    setup_leds=None, setup_pending=False,
                     led_diagnostics=SimpleNamespace(owned=False), fault='', led_io=executor,
                     session=SimpleNamespace(feedback_command='GUIDE 0000000000A00000'),
                     link=SimpleNamespace(request=lambda cmd, **kw: sent.append(cmd)))

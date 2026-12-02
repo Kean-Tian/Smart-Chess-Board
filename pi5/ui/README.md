@@ -25,6 +25,12 @@ After source changes, rerun setup.sh when backend/dependencies changed. For C-on
 
 ## First actual game
 
+Custom initial board setup also provides steady placement LEDs: white for a
+missing white piece, purple for a missing black piece, and red for an unexpected
+occupied square. Matching occupancy turns its LED OFF; piece identity still
+requires manual confirmation. See [Custom setup LED guidance](../../docs/CUSTOM_SETUP_LED_GUIDANCE.md)
+for ownership, cleanup, power scope and the final-hardware verification procedure.
+
 1. In **Players**, create saved profiles. PvP and Coaching require two different players; PvC needs one human profile.
 2. Close any serial terminal using the board. Connect SCB Master PCB V3 (ESP32-S3) to the Pi using a data USB cable and the tested sensor wiring/power supply.
 3. Open **New game**. Choose mode, assign actual players, select the human side for PvC, and choose 5 minutes, 10 minutes or no clock. In With coaching, White and Black must each explicitly choose AI coaching ON or OFF; all four combinations, including both OFF, are allowed.

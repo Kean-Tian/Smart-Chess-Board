@@ -25,6 +25,7 @@ from ui_game import GameSession
 from ui_hardware import execute_motion, reset_fault, stopped_status, fresh_snapshot
 from led_diagnostics import LedDiagnostics
 from motor_diagnostics import MotorDiagnostics
+from setup_leds import SetupLeds, placement_colors
 from position_presets import PRESETS, validate_position
 from user_position_presets import UserPositionPresets
 
@@ -72,6 +73,9 @@ class UiCore:
         self.motion_context = None
         self.led_sent = None
         self.led_context = None
+        self.setup_leds = SetupLeds()
+        self.setup_page = False
+        self.setup_pending = False
         self.automatic_motion = (os.environ.get("SCB_AUTOMATIC_MOTION") == "1"
                                  if automatic_motion is None else automatic_motion)
         settings = store.board_settings()
@@ -123,20 +127,54 @@ class UiCore:
         if self.led_job and self.led_job.done():
             job, context = self.led_job, self.led_context
             self.led_job = self.led_context = None
+            setup_pending, self.setup_pending = self.setup_pending, False
             try:
-                job.result()
+                reply = job.result()
                 if context[0] is self.link:
+                    if setup_pending:
+                        if reply.kind != "ACK":
+                            raise ValueError("Setup LED command not acknowledged")
+                        self.setup_leds.acknowledge(context[1])
+                    elif self.setup_leds is not None:
+                        self.setup_leds.normal_feedback(context[1])
                     self.led_sent = context[1]
             except Exception as exc:
                 if context[0] is self.link:
                     self.latch_fault(f"LED feedback failed: {exc}")
+                    if setup_pending:
+                        self.setup_leds.failed()
+        if self.setup_leds is not None:
+            self.refresh_setup_feedback()
         if self.led_diagnostics.owned:
             return  # Drain previous normal feedback, but never compete with diagnostic ownership.
+        if self.setup_leds is not None and self.setup_leds.owned:
+            command = self.setup_leds.next_command()
+            if command and not self.led_job:
+                link = self.link
+                self.led_context = (link, command)
+                self.setup_pending = True
+                self.led_job = self.led_io.submit(lambda: link.request(command, timeout=0.4))
+            return  # Cleanup precedes newer gameplay; no stale setup queue remains.
         desired = self.session.feedback_command
         if self.link and not self.led_job and desired != self.led_sent and not self.fault:
             link = self.link
             self.led_context = (link, desired)
             self.led_job = self.led_io.submit(lambda: link.request(desired, timeout=0.4))
+
+    def refresh_setup_feedback(self):
+        s = self.session
+        idle = (self.board_status.get("fault") == "NONE" and
+                all(self.board_status.get(k) == "0" for k in ("armed", "moving", "magnet")))
+        eligible = (self.setup_page and s.game is not None and s.starting_position == "custom"
+                    and s.game_id is None and not s.active and not s.paused and s.fresh()
+                    and isinstance(s.mask, int) and not isinstance(s.mask, bool) and 0 <= s.mask < (1 << 64)
+                    and self.link is not None and not self.fault and idle
+                    and not self.led_diagnostics.owned and not self.motor_diagnostics.owned
+                    and not self.motion_job and not s.motion_active and not self.stop_job)
+        self.setup_leds.update(self.link, (s.generation, s.initial_fen) if eligible else None,
+                               placement_colors(s.initial_fen, s.mask) if eligible else None)
+        if self.led_diagnostics.owned:
+            self.setup_leds.release_to_diagnostic()
 
     def submit(self, kind, operation):
         # USB 请求可能等待回复，交给单独线程，主循环继续处理状态。
@@ -148,6 +186,12 @@ class UiCore:
     def handle(self, request):
         # 接收 UI 的 JSON 命令，分发给棋盘连接或游戏状态模块。
         cmd = request.get("cmd")
+        if cmd == "setup_leds":
+            if not isinstance(request.get("enabled"), bool):
+                raise ValueError("Setup page visibility must be true or false")
+            self.setup_page = request["enabled"]
+            self.refresh_setup_feedback()
+            return None
         if isinstance(cmd, str) and cmd.startswith("motor_diag_"):
             return self.handle_motor_diagnostic(request)
         if self.motor_diagnostics.owned and cmd in {"prepare", "start", "resume", "execute_computer", "commit", "confirm_computer"}:
@@ -180,6 +224,8 @@ class UiCore:
             if self.session.active or self.session.paused:
                 raise ValueError("End the current game before changing the starting position")
             self.session.ready = self.session.verified = False
+            self.setup_page = False
+            self.refresh_setup_feedback()
             # 编辑目标不等于实体传感器数据失效：保留仍新鲜的占用供红框比较。
             # 正式 prepare/check 仍要求新的扫描和身份确认，不能绕过开局门槛。
             self.last_poll = -10.0
@@ -221,6 +267,7 @@ class UiCore:
                                  guidance_white=request.get("guidance_white"), guidance_black=request.get("guidance_black"),
                                  guidance_human=request.get("guidance_human"),
                                  automated_movement=request.get("automated_movement", False))
+            self.setup_page = False  # Native page entry opts in after successful preparation.
         elif cmd == "scan":
             if not self.link:
                 raise ValueError("Connect the board before scanning")
@@ -448,6 +495,7 @@ class UiCore:
                         raise ValueError("Restore the accepted board position before reset or resume")
                     if kind == "reset_fault":
                         self.fault = ""
+                        self.setup_leds.retry_clear()
                         self.led_sent = None
                         self.session.message = "Fault reset verified; outputs are off. Press Resume to continue."
                     else:
@@ -541,6 +589,7 @@ class UiCore:
     def state(self):
         # 诊断页面复用同一串口，不另开连接，也不会驱动电机或修改局面。
         state = self.session.state()
+        state["setup_leds"] = self.setup_leds.state()
         age = None if self.session.board_at is None else max(0, round((self.now() - self.session.board_at) * 1000))
         state.update({"type": "state", "board_connected": self.link is not None,
                       "board_known": self.session.fresh(),
@@ -573,6 +622,8 @@ class UiCore:
         return state
 
     def controller_lost(self):
+        self.setup_page = False
+        self.refresh_setup_feedback()
         self.motor_diagnostics.stop(self.link, exit_mode=True)
         self.led_diagnostics.stop(exit_mode=True)
         if self.session.motion_active:
@@ -585,6 +636,23 @@ class UiCore:
         self.motor_diagnostics.close(self.link)
         self.stop_motion()
         diagnostic_owned = self.led_diagnostics.owned
+        if self.setup_leds.owned and not diagnostic_owned:
+            # Drain the sole in-flight request before final clear, using the same
+            # executor/connection. A failed/disconnected clear is not success.
+            try:
+                if self.led_job is not None:
+                    self.led_job.result()
+                if self.link is None:
+                    raise ValueError("Board disconnected; setup LED clear unverified")
+                link = self.link
+                reply = self.led_io.submit(lambda: link.request("LED_CLEAR", timeout=0.4)).result()
+                if reply.kind != "ACK":
+                    raise ValueError("Setup LED clear not acknowledged")
+                self.setup_leds.update(link)
+                self.setup_leds.acknowledge("LED_CLEAR")
+            except Exception as exc:
+                self.setup_leds.failed()
+                print(f"Setup LEDs: final clear unverified: {exc}", flush=True)
         if diagnostic_owned and self.led_job is not None:
             try:
                 self.led_job.result()  # Drain older normal feedback before the final diagnostic clear.
