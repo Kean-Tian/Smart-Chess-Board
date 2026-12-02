@@ -69,6 +69,7 @@ static lv_obj_t *piece_images[64], *sensor_tiles[64], *custom_tiles[64], *setup_
 static uint64_t setup_expected;
 static lv_obj_t *coaching_buttons[2], *coaching_text, *coaching_retry;
 static lv_obj_t *guidance_buttons[3], *scan_button, *sensor_detail, *sensor_timing, *computer_confirm;
+static lv_obj_t *additional_action_label;
 static lv_obj_t *fault_reset_button, *automatic_button, *automation_setting, *automation_notice;
 static char local_notice[256], port_options[1600];
 static unsigned last_changes;
@@ -206,6 +207,7 @@ static void shell(const char *title, const char *subtitle) {
     coaching_buttons[0] = coaching_buttons[1] = coaching_text = coaching_retry = NULL;
     for(int i = 0; i < 3; ++i) guidance_buttons[i] = NULL;
     scan_button = sensor_detail = sensor_timing = computer_confirm = NULL;
+    additional_action_label = NULL;
     fault_reset_button = automatic_button = automation_setting = automation_notice = NULL;
     memset(sensor_tiles, 0, sizeof(sensor_tiles));
     memset(custom_tiles, 0, sizeof(custom_tiles));
@@ -686,6 +688,14 @@ static void instructions(void) {
     snprintf(config.instruction_move, sizeof(config.instruction_move), "%s", move);
     text(root(), move[0] ? move : "No computer move pending", 32, 274, 656, 40, INK);
     lv_obj_t *card = box(root(), 32, 352, 656, 600, PAPER, 24);
+    text(card, "ADDITIONAL PIECE ACTIONS", 24, 24, 608, 20, MUTED);
+    additional_action_label=text(card, "Checking required actions...", 24, 62, 608, 24, RED);
+    lv_obj_set_height(additional_action_label,108);
+    lv_label_set_long_mode(additional_action_label,LV_LABEL_LONG_DOT);
+    lv_obj_t *steps_panel=box(card,24,184,608,392,PAPER,0);
+    lv_obj_add_flag(steps_panel,LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(steps_panel,LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(steps_panel,LV_SCROLLBAR_MODE_AUTO);
     char lines[1400] = "", step[256], path[80];
     for(int i = 0; i < 5; ++i) {
         snprintf(path, sizeof(path), "$.computer_action.steps[%d]", i);
@@ -693,7 +703,7 @@ static void instructions(void) {
         size_t used = strlen(lines);
         snprintf(lines+used, sizeof(lines)-used, "%d. %s\n\n", i+1, step);
     }
-    text(card, lines[0] ? lines : "Waiting for a validated computer move.", 24, 32, 608, 28, INK);
+    text(steps_panel, lines[0] ? lines : "Waiting for a validated computer move.", 0, 0, 608, 28, INK);
     automation_notice = text(root(), "", 32, 954, 656, 20, MUTED);
     status_label = text(root(), "", 32, 976, 656, 24, MUTED);
     lv_obj_set_height(status_label, 104);
@@ -1049,6 +1059,10 @@ static void refresh_live(void) {
         else if(online && !error[0]) snprintf(message, sizeof(message), "%s", !known ? "Occupancy unavailable / no fresh scan" : mask ? "Live sensor data / tap a square" : "Empty board / valid sensor data");
     }
     if(current == UI_INSTRUCTIONS) {
+        char additional[768];
+        bool have_action=ui_json_text(&bridge,bridge.state,"$.computer_action.additional_action_status",additional,sizeof(additional));
+        label_value(additional_action_label,!online ? "Service disconnected. Reconnect before checking placement." :
+                    have_action ? additional : "Follow all listed actions before continuing.");
         char wanted[8], replacement[32];
         ui_json_text(&bridge, bridge.state, "$.computer_move", wanted, sizeof(wanted));
         if(online && strcmp(wanted, config.instruction_move)) {
@@ -1616,6 +1630,13 @@ bool scb_ui_smoke_test(void) {
         lv_refr_now(NULL);
         if(!label_bounds(root())) return false;
     }
+    /* Instructions must expose capture actions and refresh them without changing the move. */
+    snprintf(bridge.state,sizeof(bridge.state),"{\"active\":true,\"board_connected\":true,\"board_known\":true,\"computer_move\":\"e7e4\",\"computer_action\":{\"steps\":[\"Remove the opponent's piece from e4.\",\"Move your piece from e7 to e4.\"],\"additional_action_status\":\"Capture: e4 is occupied. Remove that piece, then move e7 to e4.\"}}");
+    bridge.last_state=lv_tick_get(); scb_ui_show(UI_INSTRUCTIONS); lv_refr_now(NULL);
+    if(!additional_action_label || !strstr(lv_label_get_text(additional_action_label),"e4 is occupied") || !label_bounds(root())) return false;
+    snprintf(bridge.state,sizeof(bridge.state),"{\"active\":true,\"computer_move\":\"e7e4\",\"computer_action\":{\"additional_action_status\":\"e4 is empty. Continue: move e7 to e4.\"}}");
+    bridge.last_state=lv_tick_get(); refresh_live();
+    if(current!=UI_INSTRUCTIONS || !strstr(lv_label_get_text(additional_action_label),"e4 is empty")) return false;
     /* 对局恢复指引必须保留坐标；长列表在状态卡片内滚动，不能被截成省略号。 */
     snprintf(bridge.state,sizeof(bridge.state),"{\"active\":true,\"restore\":true,\"board_connected\":true,\"board_known\":true,\"message\":\"Illegal move. Restore the last accepted position.\",\"board_correction\":{\"text\":\"b7: missing piece - place a piece on b7.\\nc6: unexpected piece - remove the piece from c6.\"}}");
     bridge.last_state=lv_tick_get();

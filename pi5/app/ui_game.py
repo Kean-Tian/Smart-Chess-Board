@@ -425,7 +425,7 @@ class GameSession:
         source = (int(move[1])-1)*8 + ord(move[0])-97
         target = (int(move[3])-1)*8 + ord(move[2])-97
         piece = board[source]
-        steps = []
+        steps, additional = [], []
         removal = target if target in board else None
         if piece.lower() == "p" and source % 8 != target % 8 and removal is None:
             removal = target-8 if piece == "P" else target+8
@@ -433,21 +433,46 @@ class GameSession:
             return f"{chr(97 + square % 8)}{square // 8 + 1}"
         if removal is not None:
             steps.append(f"Remove the opponent's piece from {name(removal)}.")
+            additional.append(f"Remove the captured piece from {name(removal)} before completing the move.")
         steps.append(f"Move your piece from {move[:2]} to {move[2:4]}.")
         coordinated = piece.lower() == "k" and abs(source-target) == 2
         if coordinated:
             rook_source = source // 8 * 8 + (7 if target > source else 0)
             rook_target = source + (1 if target > source else -1)
             steps.append(f"Move the rook from {name(rook_source)} to {name(rook_target)}.")
+            additional.append(f"Also move the rook from {name(rook_source)} to {name(rook_target)}.")
         replacement = {"q": "queen", "r": "rook", "b": "bishop", "n": "knight"}.get(move[4:])
         if replacement:
             steps.append(f"Replace the pawn on {move[2:4]} with a {replacement} of the same color.")
             steps.append("Confirm the replacement below after placing it.")
+            additional.append(f"Replace the piece on {move[2:4]} with the indicated {replacement}, then confirm placement.")
         else:
             steps.append("The game continues only after the sensed board matches.")
+        matches = self.fresh() and self.mask == expected_occupancy(self.game.fen(), move)
+        # 占用只能提示操作进度；吃棋依据合法局面，不把意外多出的棋子当成可吃棋子。
+        if not self.fresh():
+            action_status = "Sensor data unavailable. Connect and scan the board before checking placement."
+        elif matches:
+            action_status = "Occupancy matches the requested move. Complete any required placement confirmation."
+        elif removal is not None:
+            occupied = bool(self.mask & (1 << removal))
+            source_present = bool(self.mask & (1 << source))
+            if occupied and (removal != target or source_present):
+                action_status = f"Capture: {name(removal)} is occupied. Remove that piece, then move {move[:2]} to {move[2:4]}."
+            elif not occupied:
+                action_status = f"{name(removal)} is empty. Continue: move {move[:2]} to {move[2:4]}."
+            else:
+                action_status = "Finish the listed actions. The board must match before the next turn."
+        elif target not in board and (self.mask & (1 << target)) and (self.mask & (1 << source)):
+            action_status = f"Unexpected occupancy at {move[2:4]}. Restore the accepted board; this is not a capture."
+        elif additional:
+            action_status = " ".join(additional)
+        else:
+            action_status = "No additional piece actions. Follow the move below."
         return {"move": move, "source": move[:2], "destination": move[2:4], "steps": steps,
                 "replacement": replacement, "execution": "manual",
-                "placement_matches": self.fresh() and self.mask == expected_occupancy(self.game.fen(), move),
+                "placement_matches": matches, "capture_square": name(removal) if removal is not None else None,
+                "additional_actions": additional, "additional_action_status": action_status,
                 "automatic_eligible": removal is None and not coordinated and not replacement}
 
     def begin_motion(self, move):

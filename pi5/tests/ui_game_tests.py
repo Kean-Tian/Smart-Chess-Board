@@ -438,6 +438,45 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(s.commit("b7a8q", explicit=True))
         self.assertEqual(len(s.game.move_history), 9)
 
+    def test_capture_instructions_follow_occupied_removal_and_final_placement(self):
+        s=self.session
+        fen="7k/4r3/8/8/4P3/8/8/K7 b - - 0 1"
+        s.prepare("pvp",1,2,"w",0,starting_position="custom",fen=fen)
+        baseline=occupancy(fen_board(fen))
+        s.on_board(baseline)
+        self.assertTrue(s.check())
+        s.start(True)
+        self.assertIn("e7e4",s.game.legal_moves())
+        s.computer_move="e7e4"
+        before=s.game.fen()
+        action=s.computer_action()
+        self.assertEqual(action["capture_square"],"e4")
+        self.assertIn("e4 is occupied",action["additional_action_status"])
+        self.assertEqual(action["steps"][0],"Remove the opponent's piece from e4.")
+        self.assertEqual(action["steps"][1],"Move your piece from e7 to e4.")
+        self.assertTrue(action["additional_actions"])
+        s.on_board(baseline & ~(1<<28))
+        self.assertIn("e4 is empty",s.computer_action()["additional_action_status"])
+        self.assertFalse(s.computer_action()["placement_matches"])
+        s.on_board(expected_occupancy(fen,"e7e4"))
+        self.assertTrue(s.computer_action()["placement_matches"])
+        self.assertIn("Occupancy matches",s.computer_action()["additional_action_status"])
+        self.assertEqual(s.game.fen(),before) # Reading instructions never commits a move.
+        self.assertEqual(s.game.move_history,[])
+        s.connection(False)
+        self.assertIn("unavailable",s.computer_action()["additional_action_status"])
+
+    def test_unexpected_sensor_piece_is_not_described_as_a_capture(self):
+        self.start(minutes=0)
+        s=self.session
+        s.computer_move="e2e4"
+        s.on_board(START_OCCUPANCY | (1<<28))
+        action=s.computer_action()
+        self.assertIsNone(action["capture_square"])
+        self.assertEqual(action["additional_actions"],[])
+        self.assertIn("Unexpected occupancy at e4",action["additional_action_status"])
+        self.assertIn("not a capture",action["additional_action_status"])
+
     def test_simple_computer_move_exposes_interface_without_running_motion(self):
         self.start(minutes=0)
         self.session.computer_move = "e2e4"
