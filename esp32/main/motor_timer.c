@@ -8,6 +8,11 @@
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include <string.h>
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#else
+#define IRAM_ATTR
+#endif
 static portMUX_TYPE lock=portMUX_INITIALIZER_UNLOCKED;
 static ScbTestMotor motor;
 static gptimer_handle_t timers[2];
@@ -15,6 +20,9 @@ static bool ready;
 static bool accepting;
 static unsigned axes[2]={0,1};
 static uint64_t next_due[2];
+static void IRAM_ATTR delay_us(unsigned us) {
+    esp_rom_delay_us(us);
+}
 static bool write_gpio(void *ctx,unsigned pin,bool value) {
     (void)ctx; return gpio_set_level((gpio_num_t)pin,value)==ESP_OK;
 }
@@ -89,7 +97,7 @@ bool scb_motor_timer_start(void *ctx,const ScbTestPlan *plan) {
 }
 bool scb_motor_timer_init(void) {
     if (ready) return false;
-    motor=(ScbTestMotor){.write=write_gpio,.delay=esp_rom_delay_us,
+    motor=(ScbTestMotor){.write=write_gpio,.delay=delay_us,
         .step={SCB_PIN_X_STEP,SCB_PIN_Y_STEP},.dir={SCB_PIN_X_DIR,SCB_PIN_Y_DIR},
         .enable=SCB_PIN_MOTOR_EN,.magnet=SCB_PIN_MAGNET};
     if (!scb_test_stop(&motor)) return false;
