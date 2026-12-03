@@ -468,7 +468,13 @@ class UiCore:
             raise ValueError("Motor diagnostics require no game, motion, LED ownership or unresolved fault")
         if not self.link:
             raise ValueError("Connect the board first")
-        if cmd == "motor_diag_enter":
+        if cmd == "motor_diag_setup":
+            if self.job: raise ValueError('Wait for board I/O')
+            diagnostic.simple_session=True
+            if not diagnostic.owned: diagnostic.enter(self.link)
+            elif diagnostic.phase=='idle': diagnostic.authorize(True)
+            elif diagnostic.phase=='error': diagnostic.refresh()
+        elif cmd == "motor_diag_enter":
             if self.job:
                 raise ValueError("Wait for board I/O to finish")
             diagnostic.enter(self.link)

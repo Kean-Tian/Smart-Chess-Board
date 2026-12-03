@@ -25,6 +25,7 @@ class MotorDiagnostics:
         self.run_kind=''
         self.run_max_sps=10000
         self.current_action=''
+        self.simple_session=False
         self.hold_until=0.
         self.saved=[]; self.storage_error=''
         if calibration:
@@ -129,6 +130,8 @@ class MotorDiagnostics:
             raise ValueError('Read GPTimer-capable safe status and authorize diagnostics first')
         if request.get('hardware_confirmed') is not True:
             raise ValueError('Confirm current limit, actual 1/16 wiring, clearance and physical cutoff for this test')
+        hold=request.get('hold') is True
+        if hold: self.hold_until=time.monotonic()+.45
         kind=request.get('operation','motor')
         self.run_kind=kind
         steps=request.get('steps'); profile=[request.get('start'),request.get('maximum'),request.get('acceleration')]
@@ -168,7 +171,16 @@ class MotorDiagnostics:
                 if kind=='motor':
                     confirmation='CONFIRM16_REFERENCE' if reference_profile else 'CONFIRM16'
                     cmd=f'MOTOR_TEST {steps[0]} {steps[1]} {profile[0]} {profile[1]} {profile[2]} 0 {confirmation}'
-                    reply=link.request(cmd,timeout=30,wait_done=True)
+                    deadline=time.monotonic()+29
+                    while True:
+                        if cancelled.is_set() or (hold and time.monotonic()>=self.hold_until):
+                            raise ValueError('Direction released')
+                        reply=link.request(cmd,timeout=min(30,max(.01,deadline-time.monotonic())),wait_done=True)
+                        if not hold: break
+                        if time.monotonic()>=deadline: raise TimeoutError('Bounded direction timeout')
+                        stopped_status(link)
+                        if cancelled.is_set() or time.monotonic()>=self.hold_until: raise ValueError('Direction released')
+                        link.request('ARM',timeout=.6)
                     if reply.kind!='DONE': raise ValueError('No pulse-completion DONE')
                     rows=self.pulse_status(link,12000 if reference_profile else 10000)
                     if any(rows[a]['issued']!=abs(steps[i]) or rows[a]['requested']!=steps[i] or rows[a]['busy'] for i,a in enumerate(('A','B'))):
@@ -347,7 +359,7 @@ class MotorDiagnostics:
 
     def renew_hold(self):
         now=time.monotonic()
-        if self.hold_until>now and self.phase=='running' and self.current_action=='hold':
+        if self.hold_until>now and self.phase=='running' and (self.current_action=='hold' or self.run_kind=='motor'):
             self.hold_until=now+.45
 
     def update(self, link):
@@ -396,6 +408,7 @@ class MotorDiagnostics:
                         if self.phase=='running': self.progress=status
                         return
                     self.status, self.phase, self.safe_acknowledged = status, 'idle', True
+                    if self.simple_session: self.authorized=True
                     self.message = ('GPTimer diagnostics available: confirm safety per test. Calibrated operations require the measured profile/evidence; gameplay remains gated.'
                                     if status.get('test')=='1' else 'Not ready: measured calibration, hardware and path verification are required.')
             except Exception as exc:

@@ -67,106 +67,24 @@ static bool label_bounds(lv_obj_t *parent) {
     return true;
 }
 static bool motor_navigation_test(void) {
-    /* Native widgets with synthetic state only: never connect/drive hardware. */
-    char saved_state[sizeof(bridge.state)], saved_error[sizeof(bridge.error)];
-    char saved_notice[sizeof(local_notice)];
-    memcpy(saved_state,bridge.state,sizeof(saved_state));
-    memcpy(saved_error,bridge.error,sizeof(saved_error));
-    memcpy(saved_notice,local_notice,sizeof(saved_notice));
-    bool saved_connected=bridge.connected, saved_disabled=bridge.disabled;
-    uint32_t saved_last_state=bridge.last_state;
-    size_t saved_outgoing=bridge.outgoing_size;
-    const char *states[]={
-        "{}", /* Service offline. */
-        "{\"board_connected\":false}",
-        "{\"board_connected\":true,\"active\":true}",
-        "{\"board_connected\":true,\"paused\":true}",
-        "{\"board_connected\":true,\"motion_busy\":true}",
-        "{\"board_connected\":true,\"motion_active\":true}",
-        "{\"board_connected\":true,\"led_diagnostics\":{\"owned\":true}}",
-        "{\"board_connected\":true,\"fault\":\"LIMIT\"}",
-        "{\"board_connected\":true,\"usb_busy\":true}",
-        "{\"board_connected\":true,\"motor_diagnostics\":{\"phase\":\"closed\",\"status\":{\"config\":\"0\"}}}"
-    };
-    bridge.disabled=true; /* Prevent all IPC polling; inspect queued JSON only. */
-    for(unsigned i=0;i<sizeof(states)/sizeof(states[0]);++i) {
-        bridge.connected=i!=0; bridge.last_state=lv_tick_get();
-        snprintf(bridge.state,sizeof(bridge.state),"%s",states[i]);
-        scb_ui_show(UI_BOARD_TEST); refresh_live();
-        bool entry_found=false;
-        for(unsigned h=0;h<hit_count;++h) if(!strcmp(hits[h].id,"motor-test")) {
-            entry_found=true;
-            if(lv_obj_has_state(hits[h].obj,LV_STATE_DISABLED)) return false;
-        }
-        if(!entry_found || !press("motor-test") || current!=UI_MOTOR_TEST) return false;
-        refresh_live();
-        if(lv_obj_has_state(motor_read,LV_STATE_DISABLED) != (i!=9)) return false;
-        if(!lv_obj_has_state(motor_stop,LV_STATE_DISABLED) ||
-           !lv_obj_has_state(motor_authorize,LV_STATE_DISABLED)) return false;
-        unsigned controls=0;
-        for(unsigned h=0;h<hit_count;++h) if(!strcmp(hits[h].id,"motor-unavailable")) {
-            ++controls;
-            if(!lv_obj_has_state(hits[h].obj,LV_STATE_DISABLED)) return false;
-        }
-        if(controls!=10 || !lv_label_get_text(motor_message)[0] || !label_bounds(root())) return false;
-        if(!press("motor-details") || !motor_details || current!=UI_MOTOR_TEST) return false;
-        refresh_live();
-        if(!strstr(lv_label_get_text(motor_details),"not read") || !label_bounds(root())) return false;
-        if(!press("motor-details") || motor_details_open) return false;
-        if(i==9) {
-            const char *expected="{\"cmd\":\"motor_diag_enter\"}\n";
-            if(bridge.outgoing_size-saved_outgoing!=strlen(expected) ||
-               memcmp(bridge.outgoing+saved_outgoing,expected,strlen(expected))) return false;
-        } else if(bridge.outgoing_size!=saved_outgoing) return false;
-    }
-    bridge.outgoing_size=saved_outgoing;
-    snprintf(bridge.state,sizeof(bridge.state),"{\"board_connected\":true,\"motor_diagnostics\":{\"owned\":true,\"phase\":\"idle\",\"authorized\":true,\"confirmation_available\":true,\"status\":{\"config\":\"0\",\"test\":\"1\"},\"last_run\":{\"completed\":true}}}");
-    bridge.last_state=lv_tick_get();scb_ui_show(UI_MOTOR_TEST);
-    motor_prompt(0);
-    if(!motor_form.panel || strcmp(lv_textarea_get_text(motor_form.input[0]),"16") || !label_bounds(root())) return false;
+    bool saved=bridge.disabled;
+    bridge.disabled=true; bridge.connected=true; bridge.last_state=lv_tick_get();
+    snprintf(bridge.state,sizeof(bridge.state),"{\"board_connected\":true,\"motor_diagnostics\":{\"owned\":true,\"authorized\":true,\"confirmation_available\":true,\"phase\":\"idle\"}}");
+    motor_mode=0; scb_ui_show(UI_MOTOR_TEST);
+    if(!press("motor") || !motor_form.panel) return false;
+    const char *expected[]={"8192","6000","10000","4800"};
+    for(int i=0;i<4;i++) if(strcmp(lv_textarea_get_text(motor_form.input[i]),expected[i])) return false;
     motor_form_action(false);
-    if(bridge.outgoing_size!=saved_outgoing || motor_form.panel) return false;
-    motor_prompt(4);
-    if(!motor_form.panel || strcmp(lv_textarea_get_text(motor_form.input[0]),"100") || !label_bounds(root())) return false;
-    motor_form_action(false);
-    if(!press("motor-details") || !motor_details) return false;
-    lv_obj_send_event(motor_details,LV_EVENT_CLICKED,NULL);
-    if(!motor_form.panel || !label_bounds(root())) return false;
-    motor_form_action(false);
-    if(bridge.outgoing_size!=saved_outgoing) return false;
-    snprintf(bridge.state,sizeof(bridge.state),"{\"board_connected\":true,\"motor_diagnostics\":{\"owned\":true,\"phase\":\"idle\",\"authorized\":true,\"confirmation_available\":true,\"status\":{\"config\":\"127\",\"test\":\"1\"},\"calibrated_motion\":{\"calibration_ready\":true,\"applied\":true,\"reference_valid\":true}}}");
-    bridge.last_state=lv_tick_get();refresh_live();
-    lv_obj_send_event(motor_details,LV_EVENT_LONG_PRESSED,NULL);
-    if(!motor_form.panel || motor_form.operation!=8 || motor_form.keyboard || !label_bounds(root())) return false;
-    motor_form_action(false);
-    motor_prompt(7);
-    if(!motor_form.panel || !label_bounds(root())) return false;
-    lv_textarea_set_text(motor_form.input[0],"a1");motor_form_action(true);
-    bridge.outgoing[bridge.outgoing_size]='\0';
-    if(!strstr(bridge.outgoing+saved_outgoing,"\"action\":\"reference\"")) return false;
-    bridge.outgoing_size=saved_outgoing;
-    motor_prompt(9);
-    if(!motor_form.panel || !label_bounds(root())) return false;
-    lv_textarea_set_text(motor_form.input[0],"0.1");lv_textarea_set_text(motor_form.input[1],"-0.2");
-    motor_form_action(true);bridge.outgoing[bridge.outgoing_size]='\0';
-    if(!strstr(bridge.outgoing+saved_outgoing,"\"delta_mm\":[0.1,-0.2]")) return false;
-    bridge.outgoing_size=saved_outgoing;
-    snprintf(bridge.state,sizeof(bridge.state),"{\"board_connected\":true,\"active\":true,\"mode\":\"pvc\",\"computer_move\":\"e2e4\",\"automated_movement_readiness\":{\"can_reference\":true}} ");
-    scb_ui_show(UI_INSTRUCTIONS);motor_prompt(11);
-    if(!motor_form.panel || motor_form.return_screen!=UI_INSTRUCTIONS || !label_bounds(root())) return false;
-    lv_textarea_set_text(motor_form.input[0],"e3");motor_form_action(true);
-    bridge.outgoing[bridge.outgoing_size]='\0';
-    if(current!=UI_INSTRUCTIONS || !strstr(bridge.outgoing+saved_outgoing,"\"reference_square\":\"e3\"")) return false;
-    bridge.outgoing_size=saved_outgoing;
-    bridge.connected=saved_connected; bridge.disabled=saved_disabled;
-    bridge.last_state=saved_last_state;
-    memcpy(bridge.state,saved_state,sizeof(saved_state));
-    memcpy(bridge.error,saved_error,sizeof(saved_error));
-    memcpy(local_notice,saved_notice,sizeof(saved_notice));
-    motor_details_open=false;
-    scb_ui_show(UI_HOME);
+    if(!press("directions") || motor_mode!=1) return false;
+    unsigned directions=0;
+    for(unsigned i=0;i<hit_count;i++) if(!strcmp(hits[i].id,"direction")) directions++;
+    if(directions!=4 || !motor_stop) return false;
+    bridge.state[0]='\0'; bridge.connected=false; motor_mode=0;
+    current=UI_HOME; scb_ui_show(UI_HOME);
+    bridge.outgoing_size=0; bridge.disabled=saved;
     return true;
 }
+
 bool scb_ui_smoke_test(void) {
     /* The host supplies an isolated temporary database for this test. */
     if(!data_ok || player_count || selected.id) return false;

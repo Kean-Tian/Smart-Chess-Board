@@ -1312,7 +1312,7 @@ static void click(lv_event_t *event) {
             command("{\"cmd\":\"motor_diag_stop\"}");
             if(motor_form.panel) scb_ui_show(UI_MOTOR_TEST);
             break;
-        case A_MOTOR_RUN: motor_prompt((int)hit.value); break;
+        case A_MOTOR_RUN: motor_simple_run((int)hit.value); break;
         case A_MOTOR_FORM: motor_form_action(hit.value!=0); break;
         case A_MOTOR_AUTHORIZE:
             command("{\"cmd\":\"motor_diag_authorize\",\"enabled\":%s}", state_flag("$.motor_diagnostics.authorized") ? "false" : "true");
