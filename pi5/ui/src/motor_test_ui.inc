@@ -45,11 +45,14 @@ static void motor_prompt(int operation) {
         lv_textarea_set_accepted_chars(input,square_input ? "abcdefghinor12345678" : operation==6 || operation==9 ? "-0123456789." : "0123456789");
         lv_textarea_set_text(input,advanced || operation==6 ? "" : operation==4 ? "100" : defaults[i]);
         lv_obj_add_event_cb(input,motor_focus,LV_EVENT_FOCUSED,NULL);
+        lv_obj_add_event_cb(input,motor_focus,LV_EVENT_CLICKED,NULL);
     }
     motor_form.keyboard=NULL;
     if(count) {
         motor_form.keyboard=lv_keyboard_create(motor_form.panel);
+        lv_obj_set_align(motor_form.keyboard,LV_ALIGN_TOP_LEFT);
         lv_obj_set_pos(motor_form.keyboard,8,400);lv_obj_set_size(motor_form.keyboard,672,230);
+        lv_obj_set_style_text_font(motor_form.keyboard,font(24),0);
         lv_keyboard_set_mode(motor_form.keyboard,(operation==7 || operation==10 || operation==11 || operation==12) ? LV_KEYBOARD_MODE_TEXT_LOWER : LV_KEYBOARD_MODE_NUMBER);
         lv_keyboard_set_textarea(motor_form.keyboard,motor_form.input[0]);
     }
@@ -75,7 +78,10 @@ static void motor_form_action(bool confirm) {
             const char *name=lv_textarea_get_text(motor_form.input[0]);
             if(op==11 && !*name && state_flag("$.automated_movement_ready")) {
                 queued=command("{\"cmd\":\"execute_computer\",\"move\":\"%s\",\"hardware_confirmed\":true}",motor_form.move);
-                if(queued) scb_ui_show(motor_form.return_screen);return;
+                if (queued) {
+                    scb_ui_show(motor_form.return_screen);
+                }
+                return;
             }
             if(strcmp(name,"origin") && (strlen(name)!=2 || name[0]<'a' || name[0]>'h' || name[1]<'1' || name[1]>'8')) {
                 label_value(motor_form.error,"Enter a1-h8; Move to Square also accepts origin.");return;
