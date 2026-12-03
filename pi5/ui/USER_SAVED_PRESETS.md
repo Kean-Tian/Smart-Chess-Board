@@ -2,9 +2,9 @@
 
 This increment adds **Save as Preset**, **Built-in Presets** and **My Presets** to the existing Custom Mode. It does not create a separate game mode, rules engine, hardware connection or game database schema. Traditional remains the startup default. Existing board orientation, sensor comparison, FEN import, LED diagnostics and physical verification are retained.
 
-## Advanced Settings: preserved and optional
+## Advanced FEN fields: preserved in data
 
-The existing **Advanced** button opens a separate page only when requested. It stays closed by default; ordinary editing, loading and saving do not require opening it.
+The Advanced page and turn-selection buttons have been removed from the editor. The fields below are retained in imported/loaded FEN and saved presets; Import FEN remains available to change them.
 
 | Existing parameter | Meaning |
 | --- | --- |
@@ -14,7 +14,7 @@ The existing **Advanced** button opens a separate page only when requested. It s
 | Halfmove | Number of individual moves (plies) since the last pawn move or capture. Used by the existing 50-move-rule logic; it is not a chess-clock time. |
 | Fullmove | The recorded fullmove number, starting at 1 and advancing after Black moves. It does not change the remaining clock times. |
 
-The editor's existing White/Black control selects the starting player. Piece placement, starting player and the four advanced fields comprise the complete six-field FEN. All six are saved and restored. Manual Clear Board retains the existing defaults: White, no castling/en passant, halfmove 0, fullmove 1. Existing native validation and its numeric limits are unchanged.
+The FEN or loaded preset specifies the starting player. Piece placement, starting player and the four advanced fields comprise the complete six-field FEN. All six are saved and restored. Manual Clear Board retains the existing defaults: White, no castling/en passant, halfmove 0, fullmove 1. Existing native validation and its numeric limits are unchanged.
 
 ## Touchscreen procedure
 

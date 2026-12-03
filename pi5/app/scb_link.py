@@ -33,7 +33,7 @@ def parse_frame(line: str) -> Frame:
             raise ValueError("Malformed occupancy frame")
         int(parts[1], 16)
         return Frame(kind, None, parts[1])
-    if kind in {"EVENT", "FAULT", "HELLO", "SENSOR", "SENSOR_RAW"}:
+    if kind in {"EVENT", "FAULT", "HELLO", "SENSOR", "SENSOR_RAW", "DBSCAN"}:
         return Frame(kind, None, line.strip()[len(kind):].strip())
     raise ValueError("Unknown frame")
 

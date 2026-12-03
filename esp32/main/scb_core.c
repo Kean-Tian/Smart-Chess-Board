@@ -184,7 +184,21 @@ static void scan_tick(ScbCore *c, int64_t now) {
         if (!c->debounce.has_candidate ||
             memcmp(c->sampled, c->debounce.candidate, sizeof(c->sampled)))
             c->debounce_started_at = now;
-        if (scb_debouncer_update(&c->debounce, c->sampled, c->stable) > 0) {
+        bool accepted = scb_debouncer_update(&c->debounce, c->sampled, c->stable) > 0;
+        /* Keep changed candidates and their confirmation, not 100 serial prints/s.
+         * No serial output or allocation is performed by this evidence capture. */
+        if (c->debounce.candidate_count == 1U || accepted) {
+            unsigned slot = c->debounce_log_next;
+            c->debounce_log[slot].raw = occupancy_bits(c->sampled);
+            c->debounce_log[slot].accepted = occupancy_bits(c->stable);
+            c->debounce_log[slot].frame = c->scan_frames;
+            c->debounce_log[slot].count = c->debounce.candidate_count;
+            c->debounce_log[slot].updated = accepted;
+            c->debounce_log[slot].known = c->debounce.has_stable;
+            c->debounce_log_next = (slot + 1U) % 8U;
+            if (c->debounce_log_size < 8U) ++c->debounce_log_size;
+        }
+        if (accepted) {
             c->debounce_us = (unsigned)(now - c->debounce_started_at);
             c->board_ready = true;
             memcpy(c->stable_inputs, c->sampled_inputs, sizeof(c->stable_inputs));
@@ -480,6 +494,19 @@ static void command(ScbCore *c, char *line, int64_t now) {
         emit(c, "STATUS %u inputs=%s", id, levels);
         return;
     }
+    if (!strcmp(cmd, "DEBOUNCE") && n == 1) {
+        /* The bounded history survives UI refreshes; no change to scan timing. */
+        for (unsigned i = 0; i < c->debounce_log_size; ++i) {
+            unsigned slot = (c->debounce_log_next + 8U - c->debounce_log_size + i) % 8U;
+            emit(c, "DBSCAN frame=%u raw=%016llX stable=%016llX count=%u need=%u updated=%u known=%u",
+                 c->debounce_log[slot].frame,
+                 (unsigned long long)c->debounce_log[slot].raw,
+                 (unsigned long long)c->debounce_log[slot].accepted,
+                 c->debounce_log[slot].count, SCB_DEBOUNCE_SCANS,
+                 c->debounce_log[slot].updated, c->debounce_log[slot].known);
+        }
+        reply(c, "ACK", id, "DEBOUNCE"); return;
+    }
     if (!strcmp(cmd, "TIMING") && n == 1) {
         emit(c, "TIMING %u frames=%u frame_us=%u max_us=%u misses=%u debounce_us=%u", id,
              c->scan_frames, c->frame_us, c->max_frame_us, c->scan_misses, c->debounce_us);
@@ -585,6 +612,7 @@ static void command(ScbCore *c, char *line, int64_t now) {
         if (c->moving || c->snapshot_pending) { reply(c, "ERR", id, "BUSY"); return; }
         if (strcmp(args[1], "LOW") && strcmp(args[1], "HIGH")) goto bad_args;
         c->active_low = !strcmp(args[1], "LOW");
+        c->debounce_log_next = c->debounce_log_size = 0;
         scb_debouncer_initialize(&c->debounce, SCB_DEBOUNCE_SCANS);
         scb_move_tracker_initialize(&c->tracker); c->board_ready = false; c->row = 0;
         c->sensor_trace_pending = false; c->sensor_trace_at = 0;

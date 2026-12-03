@@ -63,6 +63,10 @@ class EmulatedMcu:
                     self.send(f"BOARD {rank_mask(self.mask):016X}\nACK {ident} SCAN\n")
                 elif command == "MOTOR_STATUS":
                     self.send(f"STATUS {ident} config=0 required=127 origin=0 enabled=0 moving=0 microsteps=0 verified=0\n")
+                elif command == "DEBOUNCE":
+                    raw = rank_mask(self.mask)
+                    self.send(f"DBSCAN frame=101 raw={raw:016X} stable={raw^1:016X} count=1 need=2 updated=0 known=1\n"
+                              f"DBSCAN frame=102 raw={raw:016X} stable={raw:016X} count=2 need=2 updated=1 known=1\nACK {ident} DEBOUNCE\n")
                 elif command == "TIMING":
                     self.send(f"TIMING {ident} frames=500 frame_us=10000 max_us=11000 misses=0 debounce_us=10000\n")
                 elif command == "STATUS":
@@ -112,6 +116,41 @@ class ServiceTests(unittest.TestCase):
                 core.handle({"cmd": "start", "verified": True})
                 with self.assertRaises(ValueError): core.handle({"cmd": "hint"})
                 self.assertIsNone(core.session.search)
+            finally:
+                core.close()
+                store.close()
+
+    def test_real_scan_evidence_is_retained_deduplicated_and_reset_on_reboot(self):
+        with tempfile.TemporaryDirectory() as temp:
+            store = GameStore(Path(temp) / "players.sqlite3")
+            class Link:
+                _failure = None
+                def __init__(self): self.events = queue.Queue()
+                def request(self, cmd, **kwargs): return Frame("ACK", 1, cmd)
+                def close(self): pass
+            core = UiCore(store)
+            core.link = Link()
+            core.session.connection(True)
+            core.last_poll = core.last_ports = core.now()
+            try:
+                core.handle({"cmd":"sensor_evidence", "enabled":True})
+                core.last_poll = core.now()
+                first = Frame("DBSCAN", None, "frame=101 raw=0000000000001000 stable=0000000000000000 count=1 need=2 updated=0 known=1")
+                second = Frame("DBSCAN", None, "frame=102 raw=0000000000001000 stable=0000000000001000 count=2 need=2 updated=1 known=1")
+                for frame in (first,second,first,second): core.link.events.put(frame)
+                core.update()
+                records = core.state()["debounce_records"]
+                self.assertEqual(len(records),2)
+                self.assertEqual([r["count"] for r in records],[1,2])
+                self.assertEqual([r["updated"] for r in records],[0,1])
+                self.assertFalse(core.state()["board_known"])  # Evidence does not substitute for BOARD data.
+                self.assertEqual(store.history()["total"],0)
+                core.link.events.put(Frame("DBSCAN",None,"frame=103 raw=0000000000001000 stable=0000000000000000 count=1 need=2 updated=1 known=1"))
+                core.update()
+                self.assertEqual(len(core.state()["debounce_records"]),2)
+                core.link.events.put(Frame("HELLO",None,"SCB_MASTER_PCB_V3_S3 1"))
+                core.update()
+                self.assertEqual(core.state()["debounce_records"],[])
             finally:
                 core.close()
                 store.close()

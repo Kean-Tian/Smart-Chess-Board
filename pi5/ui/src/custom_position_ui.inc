@@ -113,7 +113,7 @@ static void custom_editor(void) {
     }
     draw_position(128,396,464,position.fen);
     for(int row=0;row<8;++row) for(int col=0;col<8;++col) {
-        int square=diagnostic_square(row,col,config.diagnostic_rotation);
+        int square=diagnostic_square(row, col);
         int index=(7-square/8)*8+square%8;
         lv_obj_t *b=button(root(),"",128+col*58,396+row*58,58,58,false,"custom-square",A_CUSTOM_SQUARE,index,NULL);
         custom_tiles[square]=b;
@@ -129,10 +129,6 @@ static void custom_editor(void) {
     button(root(),"Continue to game settings",32,1152,656,72,true,"custom-continue",A_CUSTOM_VALIDATE,1,"setup");
     status_label=text(root(),position.message[0] ? position.message : "White/Black pieces shown above. Physical pieces are verified next.",32,1236,656,20,MUTED);
     lv_obj_set_height(status_label,40); lv_label_set_long_mode(status_label,LV_LABEL_LONG_DOT);
-}
-static void input_focus(lv_event_t *event) {
-    name_input=lv_event_get_target(event);
-    lv_keyboard_set_textarea(position.keyboard,name_input);
 }
 static lv_obj_t *position_input(const char *value,int x,int y,int w,int max) {
     lv_obj_t *input=lv_textarea_create(root());
@@ -158,27 +154,6 @@ static void fen_import(void) {
     form_error=text(root(),"",32,560,656,24,RED); lv_obj_set_height(form_error,110); lv_label_set_long_mode(form_error,LV_LABEL_LONG_DOT);
     position_keyboard(name_input);
     button(root(),"Import and validate",32,1140,656,88,true,"fen-apply",A_FEN_APPLY,0,NULL);
-}
-static void position_advanced(void) {
-    shell("Advanced Settings", "Rights describe actual history; placement never grants them.");
-    position.castle_bits=0;
-    for(int i=0;i<4;++i) if(strchr(position.rights,"KQkq"[i])) position.castle_bits|=1<<i;
-    const char *names[]={"White O-O","White O-O-O","Black O-O","Black O-O-O"};
-    for(int i=0;i<4;++i) {
-        lv_obj_t *b=button(root(),names[i],32+(i%2)*336,266+(i/2)*80,320,64,position.castle_bits&(1<<i),"custom-castle",A_CUSTOM_CASTLE,i,NULL);
-        lv_obj_set_style_text_font(b,font(24),0);
-    }
-    text(root(),"EN PASSANT (- or square)",32,438,656,20,MUTED);
-    position.ep_input=position_input(position.ep,32,472,656,2);
-    text(root(),"HALFMOVE",32,578,320,20,MUTED); text(root(),"FULLMOVE",368,578,320,20,MUTED);
-    position.half_input=position_input(position.half,32,608,320,7);
-    position.full_input=position_input(position.full,368,608,320,7);
-    position_keyboard(position.ep_input);
-    lv_obj_set_y(position.keyboard,724); lv_obj_set_height(position.keyboard,350);
-    lv_obj_add_event_cb(position.ep_input,input_focus,LV_EVENT_FOCUSED,NULL);
-    lv_obj_add_event_cb(position.half_input,input_focus,LV_EVENT_FOCUSED,NULL);
-    lv_obj_add_event_cb(position.full_input,input_focus,LV_EVENT_FOCUSED,NULL);
-    button(root(),"Apply settings",32,1140,656,88,true,"advanced-apply",A_ADVANCED_APPLY,0,NULL);
 }
 static void required_pieces(void) {
     shell("Required Pieces", "Confirm actual piece types/colors; sensors detect occupancy only.");
@@ -220,8 +195,6 @@ static void position_action(Hit hit) {
         case A_CUSTOM_SQUARE: position.cells[hit.value]=piece_symbols[position.piece]; position_build(); position_dirty(); scb_ui_show(UI_CUSTOM_EDITOR); break;
         case A_CUSTOM_CLEAR:
             position_load("8/8/8/8/8/8/8/8 w - - 0 1"); position_dirty(); scb_ui_show(UI_CUSTOM_EDITOR); break;
-        case A_CUSTOM_STANDARD: position_load(standard_position); position_dirty(); scb_ui_show(UI_CUSTOM_EDITOR); break;
-        case A_CUSTOM_TURN: position.side=(char)hit.value; position_build(); position_dirty(); scb_ui_show(UI_CUSTOM_EDITOR); break;
         case A_CUSTOM_VALIDATE: position.save_after_validate=false; position_validate(hit.value!=0); break;
         case A_PRESET_LOAD: {
             char path[80],fen[201]; snprintf(path,sizeof(path),"$.presets[%lld].fen",(long long)hit.value);
@@ -237,23 +210,6 @@ static void position_action(Hit hit) {
                 snprintf(position.import_fen,sizeof(position.import_fen),"%s",draft);
             }
             break;
-        }
-        case A_CUSTOM_CASTLE:
-            position.castle_bits^=1<<hit.value;
-            for(unsigned i=0;i<hit_count;++i) if(hits[i].action==A_CUSTOM_CASTLE) {
-                bool enabled=(position.castle_bits&(1<<hits[i].value))!=0;
-                lv_obj_set_style_bg_color(hits[i].obj,lv_color_hex(enabled ? INK:SOFT),0);
-                lv_obj_set_style_text_color(hits[i].obj,lv_color_hex(enabled ? PAPER:INK),0);
-            }
-            break;
-        case A_ADVANCED_APPLY: {
-            int n=0; for(int i=0;i<4;++i) if(position.castle_bits&(1<<i)) position.rights[n++]="KQkq"[i];
-            if(!n) position.rights[n++]='-';
-            position.rights[n]=0;
-            snprintf(position.ep,sizeof(position.ep),"%s",lv_textarea_get_text(position.ep_input));
-            snprintf(position.half,sizeof(position.half),"%s",lv_textarea_get_text(position.half_input));
-            snprintf(position.full,sizeof(position.full),"%s",lv_textarea_get_text(position.full_input));
-            position_build(); position_dirty(); scb_ui_show(UI_CUSTOM_EDITOR); break;
         }
         case A_CUSTOM_PAGE:
             if(current==UI_REQUIRED_PIECES) { position.required_offset+=(int)hit.value; scb_ui_show(UI_REQUIRED_PIECES); }

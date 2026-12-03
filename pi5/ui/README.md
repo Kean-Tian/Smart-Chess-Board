@@ -4,6 +4,25 @@ Native **C / LVGL 9.3 / SDL2** UI for Raspberry Pi 5 and the **5-inch Touch Disp
 
 There are no seed players, invented statistics, sample games or preset hint moves. Players and games are read from SQLite. A static starting-board diagram is a target layout, not a reported sensor measurement. Without fresh hardware data, occupancy is unavailable and Start remains disabled.
 
+## Product builds and optional development checks
+
+Normal `sh pi5/ui/build.sh` builds only the touchscreen application. It excludes embedded UI self-tests, snapshot fixtures and the removed Advanced/turn/Standard/rotation controls. It does not run UI CTest suites. Normal gameplay, FEN import, presets, occupancy borders, LEDs and motor controls are unchanged.
+
+```sh
+# Normal UI update, then launch from the Pi desktop:
+sh pi5/ui/build.sh && sh pi5/start.sh ui
+
+# Explicit developer build and all applicable UI checks:
+sh pi5/ui/build.sh --tests
+
+# Optional offline layout renderer / checks:
+sh pi5/ui/build.sh --headless
+```
+
+Direct CMake builds enable checks with `-DSCB_UI_DEVELOPER_TOOLS=ON` (OFF by default). Developer-only widget tests and fixtures live in `tests/ui_checks.inc`; Python integration and database tests remain available and are not claimed to be unused. To return to a product binary after checking, run `sh pi5/ui/build.sh` again. Test/snapshot command-line switches require the developer binary and are rejected by a product binary before opening its database.
+
+The existing `pi5/ui/setup.sh` installer still installs dependencies and invokes backend setup, including backend tests. This cleanup changes UI builds only; it does not remove firmware/backend checks. Use `build.sh` for routine UI-only rebuilds once dependencies are installed. Production builds ignore `SCB_UI_TEST_MODE` and always use the real service bridge.
+
 ## Install and launch
 
 From the project root on 64-bit Raspberry Pi OS:
@@ -333,3 +352,7 @@ All UI boards use a1 at bottom-left, h1 at bottom-right, a8 at top-left and h8 a
 In **New game → Custom Mode**, **Save as Preset** validates the current position, opens a touchscreen naming dialog and returns to the editor with a save confirmation. No board connection, game start or Internet is required. **Presets** now has **Built-in Presets** (read-only) and **My Presets** (Load / Rename / Delete with confirmation). Saving always creates a new uniquely named preset; it never overwrites another entry. All six FEN fields are retained, and starting a game still requires normal physical verification.
 
 User positions live beside the selected game database in `position_presets.json` (normally `~/.local/share/scb/position_presets.json`), outside tracked source. No game-database migration is needed. Advanced remains an optional page, closed by default. See [USER_SAVED_PRESETS.md](USER_SAVED_PRESETS.md) for parameter meanings, persistence/error handling, touchscreen operation, update commands and software results.
+
+### Two-scan evidence in Sensor Test
+
+The scrollable panel below scan timing displays recent real MCU debounce records. Tap the square being tested, place or lift a magnetic piece, and compare `1/2 WAIT` against `2/2 ACCEPT`. `raw` is that square's sampled value; `accepted` is its accepted value (`O` occupied, `-` empty, `?` no accepted baseline). Counts refer to identical **whole-board** scans. The bounded history retains up to eight candidate/acceptance observations; frame-number gaps are normal while unchanged scans are omitted. This requires firmware supporting `DEBOUNCE`; update both the Pi code and MCU application. Host tests and preview fixtures do not establish physical sensor accuracy.

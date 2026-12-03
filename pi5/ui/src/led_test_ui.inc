@@ -31,7 +31,7 @@ static void led_test_menu(void) {
 static void led_board(int y, bool interactive) {
     /* 与 Sensor Test 共用显示映射；发送给 MCU 的仍是原始逻辑格子编号。 */
     for(int row = 0; row < 8; ++row) for(int col = 0; col < 8; ++col) {
-        int index = diagnostic_square(row,col,config.diagnostic_rotation);
+        int index = diagnostic_square(row, col);
         char square[3] = {(char)('a'+col), (char)('8'-row), 0};
         led_tiles[index] = button(root(), square, 112+col*62, y+row*62, 60, 60, false,
                                  "", interactive ? A_LED_SQUARE : A_NONE, index, NULL);

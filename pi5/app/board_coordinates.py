@@ -30,9 +30,9 @@ def logical_frame(frame):
     payload = frame.payload
     if frame.kind in {'BOARD', 'RAW'} and re.fullmatch(r'[0-9a-fA-F]{16}', payload):
         payload = f'{rank_mask(int(payload,16)):016X}'
-    elif frame.kind in {'SNAPSHOT', 'SENSOR', 'SENSOR_RAW'}:
-        payload = re.sub(r'\boccupy=([0-9a-fA-F]{16})\b',
-                         lambda m: f'occupy={rank_mask(int(m[1],16)):016X}', payload)
+    elif frame.kind in {'SNAPSHOT', 'SENSOR', 'SENSOR_RAW', 'DBSCAN'}:
+        payload = re.sub(r'\b(occupy|raw|stable)=([0-9a-fA-F]{16})\b',
+                         lambda m: f'{m[1]}={rank_mask(int(m[2],16)):016X}', payload)
     elif frame.kind in {'EVENT', 'ACK', 'DONE'}:
         payload = square_names(payload)
     return replace(frame, payload=payload)

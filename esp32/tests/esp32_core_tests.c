@@ -55,6 +55,31 @@ static void ticks(ScbCore *c, int64_t start, int count) {
 }
 static void contains(Fake *f, const char *s) { if (!strstr(f->output, s)) { fprintf(stderr, "Missing %s\n%s", s, f->output); assert(0); } }
 
+static void test_debounce_evidence(void) {
+    ScbCore c; Fake f; init(&c, &f);
+    ticks(&c, 1, 30); /* Establish empty accepted occupancy. */
+    f.board[0] = true;
+    ticks(&c, 30001, 10); /* First occupied scan only. */
+    assert(!c.stable[0] && c.debounce.candidate_count == 1);
+    cmd(&c, "@800 DEBOUNCE\n", 40002);
+    contains(&f, "DBSCAN frame=4 raw=0000000000000001 stable=0000000000000000 count=1 need=2 updated=0 known=1\n");
+    ticks(&c, 40001, 10);
+    assert(c.stable[0] && c.debounce.candidate_count == 2);
+    cmd(&c, "@801 DEBOUNCE\n", 50002);
+    contains(&f, "DBSCAN frame=5 raw=0000000000000001 stable=0000000000000001 count=2 need=2 updated=1 known=1\n");
+    /* A return to occupied breaks a one-frame empty candidate. */
+    f.board[0] = false; ticks(&c, 50001, 10);
+    f.board[0] = true; ticks(&c, 60001, 10);
+    f.board[0] = false; ticks(&c, 70001, 10);
+    assert(c.stable[0] && c.debounce.candidate_count == 1);
+    ticks(&c, 80001, 10);
+    assert(!c.stable[0]);
+    cmd(&c, "@802 DEBOUNCE\n", 90002);
+    contains(&f, "DBSCAN frame=8 raw=0000000000000000 stable=0000000000000001 count=1 need=2 updated=0 known=1\n");
+    contains(&f, "DBSCAN frame=9 raw=0000000000000000 stable=0000000000000000 count=2 need=2 updated=1 known=1\n");
+    contains(&f, "ACK 802 DEBOUNCE\n");
+    assert(c.debounce_log_size == 8); /* Bounded history, no per-scan serial stream. */
+}
 static void test_board(void) {
     ScbCore c; Fake f; init(&c, &f);
     f.board[0] = f.board[63] = f.board[12] = true;
@@ -517,6 +542,7 @@ static void test_calibrated_timer_motion(void) {
 int main(void) {
     test_positioning_without_transfer_timing();
     test_cartesian_runtime_mapping();
+    test_debounce_evidence();
     test_calibrated_timer_motion();
     test_timer_diagnostics();
     test_board(); test_scan_covers_all_64_squares();

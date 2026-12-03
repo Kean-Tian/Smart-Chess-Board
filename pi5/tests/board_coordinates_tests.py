@@ -34,6 +34,15 @@ class CoordinatesTests(unittest.TestCase):
         self.assertEqual(logical_frame(Frame('SNAPSHOT',42,'occupy=0000000000000001 frame=8 fault=NONE')).payload,
                          'occupy=0100000000000000 frame=8 fault=NONE')
 
+    def test_debounce_evidence_uses_the_same_coordinate_boundary(self):
+        from scb_link import parse_frame
+        frame = parse_frame('DBSCAN frame=5 raw=0000000000000001 stable=0000000000000000 count=1 need=2 updated=0 known=1')
+        mapped = logical_frame(frame)
+        self.assertIn('raw=0100000000000000', mapped.payload)
+        self.assertIn('stable=0000000000000000', mapped.payload)
+        self.assertIn('count=1 need=2 updated=0', mapped.payload)
+        self.assertIsNone(mapped.request_id)
+
     def test_invalid_data_is_not_hidden(self):
         self.assertEqual(logical_frame(Frame('BOARD',None,'invalid')).payload,'invalid')
 

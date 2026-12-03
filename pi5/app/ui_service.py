@@ -91,6 +91,9 @@ class UiCore:
         self.check_after = None
         self.board_status = {}
         self.scan_timing = {}
+        self.sensor_evidence = False
+        self.debounce_records = []
+        self.debounce_error = ""
         self.scan_round_trip_ms = None
         self.sensor_rows = {}
         self.diagnostic_error = ""
@@ -187,6 +190,11 @@ class UiCore:
     def handle(self, request):
         # 接收 UI 的 JSON 命令，分发给棋盘连接或游戏状态模块。
         cmd = request.get("cmd")
+        if cmd == "sensor_evidence":
+            if not isinstance(request.get("enabled"), bool):
+                raise ValueError("Sensor evidence visibility must be true or false")
+            self.sensor_evidence = request["enabled"]
+            return None
         if cmd == "setup_leds":
             if not isinstance(request.get("enabled"), bool):
                 raise ValueError("Setup page visibility must be true or false")
@@ -481,6 +489,12 @@ class UiCore:
                 raise
         result["round_trip_ms"] = round((time.monotonic() - started) * 1000, 3)
         result["status"] = fields(self.link.request("STATUS", timeout=0.6))
+        if self.sensor_evidence:
+            try:
+                self.link.request("DEBOUNCE", timeout=0.6)
+                result["debounce_error"] = ""
+            except DeviceError:
+                result["debounce_error"] = "Scan evidence unavailable: update MCU firmware."
         if diagnostics:
             # MCU 扫描周期和 USB 往返时间是两个独立测量，不把它们混为一谈。
             try:
@@ -512,6 +526,8 @@ class UiCore:
                     self.link = result
                     self.session.connection(True)
                     self.session.message = "Board connected. Waiting for a full scan."
+                    self.debounce_records = []
+                    self.debounce_error = ""
                     self.last_poll = -10.0
                     self.sensor_rows, self.scan_timing, self.board_status = {}, {}, {}
                     self.scan_round_trip_ms = None
@@ -524,6 +540,8 @@ class UiCore:
                     self.calibrated_motion.observe(self.link,self.board_status)
                     if 'motion_caps' in result: self.calibrated_motion.accept_caps(self.link,result['motion_caps'])
                     self.scan_round_trip_ms = result["round_trip_ms"]
+                    if "debounce_error" in result:
+                        self.debounce_error = result["debounce_error"]
                     if "timing" in result or "diagnostic_error" in result:
                         self.scan_timing = result.get("timing", {})
                         self.diagnostic_error = result.get("diagnostic_error", "")
@@ -596,11 +614,26 @@ class UiCore:
                             if (self.motion_context and len(self.motion_context)>3 and self.motion_context[3]=='plan'
                                     and frame.payload.startswith('AMBIGUOUS')): self.motion_cancel.set()
                             self.session.event(frame.payload)
+                        elif frame.kind == "DBSCAN":
+                            row = fields(frame)
+                            if not all(re.fullmatch(r"[0-9a-fA-F]{16}", row.get(k, "")) for k in ("raw", "stable")):
+                                raise ValueError("Invalid debounce evidence mask")
+                            record = {k: int(row[k]) for k in ("frame", "count", "need", "updated", "known")}
+                            if (not 1 <= record["count"] <= record["need"] <= 255
+                                    or record["frame"] < 1 or record["updated"] not in (0,1)
+                                    or record["known"] not in (0,1)
+                                    or (record["updated"] and (record["count"] != record["need"] or not record["known"] or row["raw"] != row["stable"]))):
+                                raise ValueError("Invalid debounce evidence counters")
+                            record.update(raw=row["raw"], stable=row["stable"])
+                            if not any(r["frame"] == record["frame"] for r in self.debounce_records):
+                                self.debounce_records = (self.debounce_records + [record])[-8:]
                         elif frame.kind == "SENSOR":
                             row = fields(frame)
                             if re.fullmatch(r"[01]{3}", row.get("mux", "")) and re.fullmatch(r"[01]{8}", row.get("inputs", "")):
                                 self.sensor_rows[row["mux"]] = row
                         elif frame.kind == "HELLO":
+                            self.debounce_records = []
+                            self.debounce_error = ""
                             self.session.ready = False
                             self.calibrated_motion.invalidate()
                             self.calibrated_motion.capabilities={};self.calibrated_motion.capability_link=None
@@ -612,7 +645,8 @@ class UiCore:
                         self.notice = str(exc)
                 if not self.job and now - self.last_poll >= 1.0:
                     self.last_poll = now
-                    self.submit("poll", self.poll_board)
+                    diagnostics = self.sensor_evidence
+                    self.submit("poll", lambda: self.poll_board(diagnostics=diagnostics))
         if self.motion_job and self.motion_job.done():
             job, context = self.motion_job, self.motion_context
             self.motion_job = self.motion_context = None
@@ -683,6 +717,8 @@ class UiCore:
             from board_game import occupancy, fen_board
             expected = occupancy(fen_board(self.session.game.fen()))
         state.update({"expected_board": f"{expected:016X}" if expected is not None else None,
+                      "debounce_records": self.debounce_records,
+                      "debounce_error": self.debounce_error,
                       "board_status": self.board_status, "scan_timing": self.scan_timing,
                       "scan_round_trip_ms": self.scan_round_trip_ms,
                       "sensor_rows": self.sensor_rows if self.session.fresh() else {},

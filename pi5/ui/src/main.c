@@ -16,10 +16,14 @@ static uint32_t framebuffer[SCB_UI_WIDTH * SCB_UI_HEIGHT];
 static uint32_t draw_buffer[SCB_UI_WIDTH * SCB_UI_HEIGHT];
 static lv_display_t *display;
 static bool pixels_dirty;
+#ifdef SCB_UI_DEVELOPER_TOOLS
 static char temporary_directory[] = "/tmp/scb-ui-XXXXXX";
 static bool temporary_database;
+#endif
 static void cleanup(void) {
     scb_ui_shutdown();
+
+#ifdef SCB_UI_DEVELOPER_TOOLS
     if(temporary_database) {
         const char *files[] = {"players.sqlite3", "players.sqlite3-journal", "players.sqlite3-wal", "players.sqlite3-shm"};
         for(unsigned i = 0; i < sizeof(files) / sizeof(files[0]); ++i) {
@@ -29,6 +33,7 @@ static void cleanup(void) {
         }
         rmdir(temporary_directory);
     }
+#endif
 }
 static uint32_t tick_ms(void) {
     struct timespec now;
@@ -44,6 +49,7 @@ static void flush_pixels(lv_display_t *d, const lv_area_t *area, uint8_t *pixels
     pixels_dirty = true;
     lv_display_flush_ready(d);
 }
+#ifdef SCB_UI_DEVELOPER_TOOLS
 static bool save_ppm(const char *path) {
     lv_refr_now(display);
     FILE *f = fopen(path, "wb");
@@ -56,6 +62,7 @@ static bool save_ppm(const char *path) {
     }
     return fclose(f) == 0;
 }
+#endif
 
 #ifndef SCB_UI_HEADLESS
 static bool pressed;
@@ -87,6 +94,7 @@ static void handle_pointer_event(lv_indev_t *input, const SDL_Event *event) {
     /* Deliver every transition, including down/up received in the same poll batch. */
     lv_indev_read(input);
 }
+#ifdef SCB_UI_DEVELOPER_TOOLS
 static bool has_label(lv_obj_t *parent, const char *value) {
     if(lv_obj_check_type(parent, &lv_label_class) && !strcmp(lv_label_get_text(parent), value)) return true;
     for(uint32_t i = 0; i < lv_obj_get_child_count(parent); ++i) {
@@ -152,6 +160,7 @@ static bool test_window_input(SDL_Window *window, SDL_Renderer *renderer, lv_ind
     puts("PASS: SDL mouse/touch quick clicks, player forms and back navigation at three window sizes.");
     return true;
 }
+#endif
 static int run_window(bool fullscreen, bool input_test) {
     if(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) {
         fprintf(stderr, "SDL could not open a display: %s\nRun from the Pi desktop session.\n", SDL_GetError());
@@ -174,11 +183,15 @@ static int run_window(bool fullscreen, bool input_test) {
     lv_indev_t *input = lv_indev_create();
     lv_indev_set_type(input, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(input, read_pointer);
+#ifdef SCB_UI_DEVELOPER_TOOLS
     if(input_test) {
         bool ok = test_window_input(window, renderer, input);
         SDL_DestroyTexture(texture); SDL_DestroyRenderer(renderer); SDL_DestroyWindow(window); SDL_Quit();
         return ok ? 0 : 1;
     }
+#else
+    (void)input_test;
+#endif
     SDL_StartTextInput();
     bool running = true;
     while(running) {
@@ -216,19 +229,26 @@ static int run_window(bool fullscreen, bool input_test) {
 #endif
 
 int main(int argc, char **argv) {
-    const char *snapshots = NULL;
     const char *database = NULL;
-    bool smoke = false, fullscreen = false, input_test = false, service_test = false, custom_service_test = false;
+    bool fullscreen = false, input_test = false;
+#ifdef SCB_UI_DEVELOPER_TOOLS
+    const char *snapshots = NULL;
+    bool smoke = false, service_test = false, custom_service_test = false;
+#endif
     for(int i = 1; i < argc; ++i) {
+#ifdef SCB_UI_DEVELOPER_TOOLS
         if(!strcmp(argv[i], "--snapshots") && i + 1 < argc) snapshots = argv[++i];
         else if(!strcmp(argv[i], "--smoke-test")) smoke = true;
         else if(!strcmp(argv[i], "--input-test")) input_test = true;
         else if(!strcmp(argv[i], "--service-test")) service_test = true;
         else if(!strcmp(argv[i], "--custom-service-test")) custom_service_test = true;
-        else if(!strcmp(argv[i], "--database") && i + 1 < argc) database = argv[++i];
+        else
+#endif
+        if(!strcmp(argv[i], "--database") && i + 1 < argc) database = argv[++i];
         else if(!strcmp(argv[i], "--fullscreen")) fullscreen = true;
-        else { fprintf(stderr, "Usage: %s [--database PATH] [--fullscreen] [--snapshots DIR] [--smoke-test] [--input-test]\n", argv[0]); return 2; }
+        else { fprintf(stderr, "Usage: %s [--database PATH] [--fullscreen] (development options require build.sh --tests)\n", argv[0]); return 2; }
     }
+#ifdef SCB_UI_DEVELOPER_TOOLS
     if((service_test || custom_service_test) && (!database || !getenv("SCB_UI_SOCKET"))) {
         fputs("Service tests require an explicit temporary database and socket.\n", stderr); return 2;
     }
@@ -241,6 +261,7 @@ int main(int argc, char **argv) {
         snprintf(test_path, sizeof(test_path), "%s/players.sqlite3", temporary_directory);
         database = test_path;
     }
+#endif
     atexit(cleanup);
     /* 初始化绘图库、时间基准、显示尺寸和绘图内存。 */
     lv_init(); lv_tick_set_cb(tick_ms);
@@ -249,6 +270,7 @@ int main(int argc, char **argv) {
     lv_display_set_buffers(display, draw_buffer, NULL, sizeof(draw_buffer), LV_DISPLAY_RENDER_MODE_FULL);
     lv_display_set_flush_cb(display, flush_pixels);
     scb_ui_init(database);
+#ifdef SCB_UI_DEVELOPER_TOOLS
     if(smoke) return scb_ui_smoke_test() ? 0 : 1;
     if(service_test) return scb_ui_service_test() ? 0 : 1;
     if(custom_service_test) return scb_ui_custom_service_test() ? 0 : 1;
@@ -280,9 +302,14 @@ int main(int argc, char **argv) {
             if(!save_ppm(path)) { fclose(map); return 1; }
             fprintf(map,",\"%s\":",feedback_names[i]); scb_ui_write_hotspots(map);
         }
+        scb_ui_preview_feedback(UI_DIAGNOSTICS,2);
+        snprintf(path,sizeof(path),"%s/sensor-debounce-evidence.ppm",snapshots);
+        if(!save_ppm(path)) { fclose(map); return 1; }
         fputs("}}\n", map); fclose(map);
         puts("Rendered all portrait screens using the native LVGL UI."); return 0;
     }
+#endif
+
 #ifdef SCB_UI_HEADLESS
     (void)fullscreen;
     (void)input_test;
