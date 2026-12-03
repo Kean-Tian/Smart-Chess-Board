@@ -53,11 +53,10 @@ bool ui_json_quote(UiBridge *b, const char *value, char *out, size_t capacity) {
     sqlite3_finalize(stmt);
     return ok;
 }
-bool ui_bridge_init(UiBridge *b, bool disabled) {
+bool ui_bridge_init(UiBridge *b) {
     /* 内存数据库只解析 JSON；socket 才是连接 Python 后台的通道。 */
     memset(b, 0, sizeof(*b));
     b->fd = -1;
-    b->disabled = disabled;
     if(sqlite3_open(":memory:", &b->json) != SQLITE_OK ||
        sqlite3_prepare_v2(b->json, "SELECT json_extract(?1,?2)", -1, &b->extract, NULL) != SQLITE_OK) {
         snprintf(b->error, sizeof(b->error), "SQLite JSON support is required.");
@@ -135,7 +134,7 @@ static unsigned accept_line(UiBridge *b, char *line, uint32_t now) {
 }
 unsigned ui_bridge_poll(UiBridge *b, uint32_t now) {
     /* 非阻塞收发：没数据就返回，让触摸和绘图继续运行。 */
-    if(b->disabled || !b->extract) return 0;
+    if(!b->extract) return 0;
     unsigned changes = 0;
     if(b->fd < 0 && (uint32_t)(now - b->last_attempt) >= 1000) {
         b->last_attempt = now;

@@ -39,14 +39,12 @@ J5 VBUS connects to ESD protection and a capacitor, not the system power rail: p
 ## Test
 
 ```sh
-sh esp32/tests/run_core_tests.sh
-esp32/.venv/bin/python pi5/tests/pcb_mapping_tests.py
 esp32/.venv/bin/python pi5/app/scb_link.py --port ACTUAL_PORT
 ```
 
 Use PING, STATUS, SCAN, RAW, INPUTS, TIMING and PLATFORM. HELLO is `SCB_MASTER_PCB_V3_S3 1`. Protocol and Pi UI behavior are retained. A port name or ACK alone is not proof of correct physical sensing or LED illumination. Start with an empty board and one magnet, verify polarity and all 64 coordinates, then test external LEDs. No automatic calibration hides false occupancy. Native USB is not Wi-Fi and does not require internet.
 
-See [test guide](../docs/ESP32_S3_Test_Guide.md), [protocol](../docs/USB_Protocol.md) and [bench applications](bench/README.md). Calibration is volatile. HOME remains unavailable because no home switches are connected. The main controller uses independent Cartesian lead screws (A=X, B=expected Y pending physical verification), with runtime direction signs and measured scales. The reusable component retains its standalone CoreXY default; production opts into Cartesian validation. Explicit calibration and operator-confirmed one-shot diagnostic commands are documented in [CoreXY integration](../docs/COREXY_INTEGRATION.md). Chess GOTO/MOVE remain blocked with PATH_UNVERIFIED. HOME remains unsupported. Normal gameplay automatic readiness and GUI diagnostic actuation remain disabled. No physical actuator motion has been validated by host tests; no new ESP-IDF firmware image was built or flashed in this development environment.
+See the [protocol](../docs/USB_Protocol.md) and [standalone bench application](bench/README.md) for available commands. Motion requires the current calibration, travel limits and operator confirmations. HOME remains unavailable without connected home switches. Successful compilation or a command ACK does not establish physical motor or LED performance.
 
 ## GPIO46 PCB test
 

@@ -90,14 +90,3 @@ The component uses a polled 1 ms task and caps major events at 500/s; task
 jitter lowers speed. This test does not validate homing, obstacle avoidance,
 automatic captures, missed-step detection, chess integration or electromagnet
 transport. It is not a firmware image for the final S3 pinout.
-
-## Host simulation
-
-```sh
-sh esp32/tests/run_core_tests.sh
-```
-
-This compiles and exercises the shared component and the actual bench parser
-with simulated GPIO, alongside the existing firmware-core regression tests.
-Target firmware compilation requires ESP-IDF; there is no target-compiled or
-hardware-validated S3 image included in this addition.

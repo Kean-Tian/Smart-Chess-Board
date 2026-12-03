@@ -1,10 +1,8 @@
 static void button_value(lv_obj_t *, const char *);
 /* Read-only framework; no UI control can enable unverified actuators. */
-static lv_obj_t *motor_summary, *motor_message, *motor_authorize, *motor_stop;
-static lv_obj_t *motor_read, *motor_details;
-static bool motor_details_open, motor_held;
-static int motor_mode; /* Advanced, directional hold, distance */
-static double motor_cm=1.;
+static lv_obj_t *motor_summary, *motor_message, *motor_stop;
+static bool motor_held;
+static int motor_mode; /* Advanced and directional hold */
 static unsigned motor_speed=10000;
 
 static bool motor_direction(int i) {
@@ -47,10 +45,9 @@ static void motor_prompt(int operation) {
     motor_form.return_screen=current;
     if(operation==11) ui_json_text(&bridge,bridge.state,"$.computer_move",motor_form.move,sizeof(motor_form.move));
     motor_form.panel=box(root(),16,250,688,750,PAPER,12);
-    text(motor_form.panel,operation==15 ? "Direction speed" : operation==13 ? "Set move distance" : operation==14 ? "Align carriage and confirm automatic movement" : operation==6 ? "Record measured displacement" : operation==8 ? "Apply stored measured calibration" : advanced ? "Confirm calibrated mechanical operation" : operation==4 ? "Confirm short magnet pulse" : "Confirm one independent motor jog",16,16,656,24,INK);
+    text(motor_form.panel,operation==15 ? "Direction speed" : operation==14 ? "Align carriage and confirm automatic movement" : operation==6 ? "Record measured displacement" : operation==8 ? "Apply stored measured calibration" : advanced ? "Confirm calibrated mechanical operation" : operation==4 ? "Confirm short magnet pulse" : "Confirm one independent motor jog",16,16,656,24,INK);
     motor_form.error=text(motor_form.panel,operation==15 ? "Enter 1..65535 STEP/s." : operation==6 ?
         "Enter measured signed X/Y mm; one axis must be zero. Verify axis/direction and backlash. Saving does not enable gameplay." :
-        operation==13 ? "Enter centimeters. Select a direction to move." :
         operation==14 ? "With motors OFF, align at the named square. Confirm current, clearance and cutoff. An eligible pending Stockfish move may start immediately." :
         operation==12 && state_flag("$.motor_diagnostics.calibrated_motion.positioning_only") ? "Supervised: motors OFF; align carriage at source. One piece only. Verify clear adjacent-square corridor, electrical safety and cutoff. Confirm source alignment; automatic STOP follows." :
         operation==12 ? "Confirm actual piece types/colors match the prepared FEN and the carriage reference is valid. Verify electrical safety, clearance and cutoff. No game record will change." :
@@ -61,7 +58,7 @@ static void motor_prompt(int operation) {
     const char *defaults[]={"8192","6000","10000","4800"};
     int count=operation==8 ? 0 : operation==9 || operation==6 ? 2 : advanced || operation==4 ? 1 : 4;
     for(int i=0;i<count;++i) {
-        const char *label=operation==15 ? "Speed (STEP/s)" : operation==13 ? "Distance (cm)" : operation==6 || operation==9 ? (i ? "Signed Y (mm)" : "Signed X (mm)") : operation==12 ? "Single-piece UCI (e.g. e2e4)" : operation==11 ? "Known square; blank uses held ref" : advanced ? "Known square / target (or origin)" : operation==4 ? "Pulse duration (1..1000 ms)" : labels[i];
+        const char *label=operation==15 ? "Speed (STEP/s)" : operation==6 || operation==9 ? (i ? "Signed Y (mm)" : "Signed X (mm)") : operation==12 ? "Single-piece UCI (e.g. e2e4)" : operation==11 ? "Known square; blank uses held ref" : advanced ? "Known square / target (or origin)" : operation==4 ? "Pulse duration (1..1000 ms)" : labels[i];
         int x=16+(i%2)*336,y=174+(i/2)*104;
         text(motor_form.panel,label,x,y,320,20,INK);
         lv_obj_t *input=lv_textarea_create(motor_form.panel); motor_form.input[i]=input;
@@ -69,7 +66,7 @@ static void motor_prompt(int operation) {
         lv_obj_set_style_text_font(input,font(24),0);
         lv_textarea_set_one_line(input,true);lv_textarea_set_max_length(input,12);
         bool square_input=operation==7 || operation==10 || operation==11 || operation==12 || operation==14;
-        lv_textarea_set_accepted_chars(input,square_input ? "abcdefghinor12345678" : operation==13 ? "0123456789." : operation==6 || operation==9 ? "-0123456789." : "0123456789");
+        lv_textarea_set_accepted_chars(input,square_input ? "abcdefghinor12345678" : operation==6 || operation==9 ? "-0123456789." : "0123456789");
         char speed[16]; snprintf(speed,sizeof(speed),"%u",motor_speed);
         lv_textarea_set_text(input,operation==15 ? speed : advanced || operation==6 ? "" : operation==4 ? "100" : defaults[i]);
         lv_obj_add_event_cb(input,motor_focus,LV_EVENT_FOCUSED,NULL);
@@ -85,7 +82,7 @@ static void motor_prompt(int operation) {
         lv_keyboard_set_textarea(motor_form.keyboard,motor_form.input[0]);
     }
     button(motor_form.panel,"Cancel",16,650,200,64,false,"motor-form-cancel",A_MOTOR_FORM,0,NULL);
-    lv_obj_t *confirm=button(motor_form.panel,operation==15 ? "Set speed" : operation==13 ? "Set distance" : operation==6 ? "Confirm measurement & save" : "Confirm safe & run once",232,650,440,64,true,"motor-form-confirm",A_MOTOR_FORM,1,NULL);
+    lv_obj_t *confirm=button(motor_form.panel,operation==15 ? "Set speed" : operation==6 ? "Confirm measurement & save" : "Confirm safe & run once",232,650,440,64,true,"motor-form-confirm",A_MOTOR_FORM,1,NULL);
     lv_obj_set_style_text_font(confirm,font(20),0);
 }
 static void motor_form_action(bool confirm) {
@@ -101,12 +98,6 @@ static void motor_form_action(bool confirm) {
                 label_value(motor_form.error,"Enter an integer from 1 to 65535."); return;
             }
             motor_speed=(unsigned)speed; scb_ui_show(UI_MOTOR_TEST); return;
-        }
-        if(op==13) {
-            const char *raw=lv_textarea_get_text(motor_form.input[0]); char *end;
-            double cm=strtod(raw,&end);
-            if(!*raw || *end || !isfinite(cm) || cm<=0) { label_value(motor_form.error,"Enter positive centimeters."); return; }
-            motor_cm=cm; scb_ui_show(UI_MOTOR_TEST); return;
         }
         if(op==14) {
             const char *name=lv_textarea_get_text(motor_form.input[0]);
@@ -198,7 +189,6 @@ static void motor_simple_run(int op) {
 }
 static void motor_test_page(void) {
     shell("Motor & Magnet Test","");
-    motor_read=motor_details=motor_authorize=NULL;
     board_connector(250);
     motor_summary=text(root(),"",32,320,656,24,INK);
     motor_message=text(root(),"",32,385,656,20,MUTED);

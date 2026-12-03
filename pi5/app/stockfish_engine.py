@@ -207,33 +207,3 @@ class Stockfish:
 
     def __exit__(self, *args):
         self.close()
-
-
-def self_test(executable=None):
-    import hashlib
-    opening = [f"{f}2{f}{rank}" for f in "abcdefgh" for rank in "34"] + ["b1a3", "b1c3", "g1f3", "g1h3"]
-    black = [f"{f}7{f}{rank}" for f in "abcdefgh" for rank in "65"] + ["b8a6", "b8c6", "g8f6", "g8h6"]
-    with Stockfish(executable) as engine:
-        first = engine.best_move(START_FEN, opening, 100)
-        reply = engine.best_move("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
-                                 black, 100, history=["e2e4"])
-        return {"engine": engine.name, "executable": str(engine.executable),
-                "sha256": hashlib.sha256(engine.executable.read_bytes()).hexdigest(),
-                "platform": platform.system(), "machine": platform.machine(),
-                "uci_handshake": "passed", "start_position_move": first,
-                "reply_to_e2e4": reply, "legal_move_check": "passed", "network_used": False}
-
-
-if __name__ == "__main__":
-    import argparse
-    import json
-    parser = argparse.ArgumentParser(description="Test the bundled local Stockfish engine")
-    parser.add_argument("--engine")
-    parser.add_argument("--self-test", action="store_true", required=True)
-    parser.add_argument("--report")
-    args = parser.parse_args()
-    result = self_test(args.engine)
-    serialized = json.dumps(result, ensure_ascii=False, indent=2)
-    print(serialized)
-    if args.report:
-        Path(args.report).write_text(serialized + "\n", encoding="utf-8")

@@ -41,7 +41,7 @@ has advanced: the main controller now uses the existing CoreXY component.
 Legacy SET_STEPS/ORIGIN/JOG reject with USE_COREXY_CALIBRATION; GOTO/MOVE reject
 with PATH_UNVERIFIED. STATUS keeps its shape, but `steps=0` is no longer a
 per-square calibration declaration. The historical motion rows below are not
-instructions for the new main controller. See [CoreXY integration](COREXY_INTEGRATION.md)
+instructions for the new main controller. See the [firmware guide](../esp32/README.md)
 for MOTOR_* calibration/status and explicitly authorized engineering commands,
 reference invalidation and timing policies. No automatic piece transport is enabled.
 
@@ -123,7 +123,7 @@ STOP remains priority safe-off; GOTO/MOVE stay PATH_UNVERIFIED and HOME disabled
 
 The Python client sends PING every 0.5 s. The MCU disables actuators after 2 s without PING while armed or active. Magnet ON is limited to 5 s and motion to 30 s. Repeated ON does not extend continuous energization. The old 100 STEP/s X-then-Y schedule is historical; the existing polled CoreXY component caps events at 500/s with 1 ms polling. Ordinary diagnostic GPTimer profiles support up to 10000 STEP/s per motor; only the explicit single-motor reference option above permits 12000. Neither raises the control-task rate or watchdogs. Delays stretch pulses without catch-up bursts. LED output failure also shuts down actuators.
 
-A 1 ms control task schedules nominal 10 ms complete-board frames with 1 ms row settling and two matching frames for debounce. The S3 control task is pinned to core1 at priority10; serial and LED workers are priorities4/3. RMT uses interrupt refilling without DMA. LED ACK means queued, not illuminated. PLATFORM does not measure optical latency. See [specification alignment](Specification_Alignment.md).
+A 1 ms control task schedules nominal 10 ms complete-board frames with 1 ms row settling and two matching frames for debounce. The S3 control task is pinned to core1 at priority10; serial and LED workers are priorities4/3. RMT uses interrupt refilling without DMA. LED ACK means queued, not illuminated. PLATFORM does not measure optical latency. Timing values reported by firmware are separate from optical or physical response measurements.
 
 Motion-time occupancy is telemetry, not a human move; the move baseline is re-established afterward. EVENT MOVE is a candidate, not proof of legality. Multiple simultaneous changes can produce AMBIGUOUS. The Pi rules layer validates moves and compares occupancy. Recovery requires restoring the physical board when a move is rejected.
 
@@ -141,7 +141,7 @@ From the project root:
 esp32/.venv/bin/python pi5/app/scb_link.py --port PORT
 ```
 
-Enter PING, STATUS, SCAN, RAW, INPUTS and TIMING. Keep actuator power disconnected. Use [the S3 test guide](ESP32_S3_Test_Guide.md) before LED or motion testing; no universal steps-per-square calibration is supplied.
+Enter PING, STATUS, SCAN, RAW, INPUTS and TIMING. Keep actuator power disconnected. Verify wiring and calibration before LED or motion testing; no universal steps-per-square calibration is supplied.
 
 ## Raw versus confirmed sensor diagnostics
 

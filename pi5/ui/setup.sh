@@ -12,4 +12,4 @@ sh "$task_ui/../setup.sh"
 # A source update must replace cached UI objects even if an archive had old times.
 touch "$task_ui/CMakeLists.txt" "$task_ui"/src/*.c "$task_ui"/src/*.h
 sh "$task_ui/build.sh"
-echo "UI built. Start with: sh pi5/start.sh ui (optional UI checks: sh pi5/ui/build.sh --tests)"
+echo "UI built. Start with: sh pi5/start.sh ui"

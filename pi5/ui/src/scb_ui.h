@@ -22,13 +22,4 @@ void scb_ui_backspace(void);
 void scb_ui_submit(void);
 void scb_ui_tick(void);
 void scb_ui_release_jog(void);
-#ifdef SCB_UI_DEVELOPER_TOOLS
-void scb_ui_write_hotspots(FILE *output);
-bool scb_ui_smoke_test(void);
-bool scb_ui_service_test(void);
-bool scb_ui_custom_service_test(void);
-const char *scb_ui_screen_name(UiScreen screen);
-void scb_ui_preview_setup(int mode);
-void scb_ui_preview_feedback(UiScreen screen, int state);
-#endif
 #endif

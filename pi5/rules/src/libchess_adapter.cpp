@@ -2,7 +2,6 @@
 
 #include <libchess/position.hpp>
 
-#include <cctype>
 #include <cstring>
 #include <new>
 #include <string>
@@ -23,20 +22,6 @@ size_t copy_text(const std::string &text, char *output, size_t capacity) {
     }
     std::memcpy(output, text.c_str(), text.size() + 1);
     return text.size();
-}
-
-char piece_character(const libchess::Position &position, int square) {
-    static constexpr char symbols[] = "pnbrqk";
-    const libchess::Square location{square};
-    const libchess::Piece piece = position.piece_on(location);
-    if (piece == libchess::Piece::None) return '.';
-
-    // 白棋显示成大写，黑棋显示成小写，看起来更直观。
-    char symbol = symbols[static_cast<int>(piece)];
-    if (position.occupancy(libchess::Side::White).get(location)) {
-        symbol = static_cast<char>(std::toupper(static_cast<unsigned char>(symbol)));
-    }
-    return symbol;
 }
 
 }  
@@ -72,18 +57,6 @@ void scb_rules_destroy(ScbRulesGame *game) {
     delete game;
 }
 
-/* Expose libchess legal-move validation through the C API used by Python/C callers. */
-bool scb_rules_is_legal_move(const ScbRulesGame *game, const char *uci) {
-    if (game == nullptr || uci == nullptr) return false;
-    try {
-        // parse_move 找不到这个合法走法时会报错。
-        (void)game->position.parse_move(uci);
-        return true;
-    } catch (...) {
-        return false;
-    }
-}
-
 /* Parse a legal UCI move and apply it to the native logical position. */
 bool scb_rules_play_move(ScbRulesGame *game, const char *uci) {
     if (game == nullptr || uci == nullptr) return false;
@@ -95,11 +68,6 @@ bool scb_rules_play_move(ScbRulesGame *game, const char *uci) {
     } catch (...) {
         return false;
     }
-}
-
-ScbRulesSide scb_rules_side_to_move(const ScbRulesGame *game) {
-    if (game == nullptr || game->position.turn() == libchess::Side::White) return SCB_RULES_WHITE;
-    return SCB_RULES_BLACK;
 }
 
 bool scb_rules_is_in_check(const ScbRulesGame *game) {
@@ -121,26 +89,6 @@ bool scb_rules_is_draw(const ScbRulesGame *game) {
 size_t scb_rules_fen(const ScbRulesGame *game, char *output, size_t capacity) {
     if (game == nullptr) return 0;
     return copy_text(game->position.get_fen(), output, capacity);
-}
-
-size_t scb_rules_board_text(const ScbRulesGame *game, char *output, size_t capacity) {
-    if (game == nullptr) return 0;
-
-    std::string text;
-    text.reserve(160);
-    // 从第八行往下打印，就是平常看到的白方视角。
-    for (int rank = 7; rank >= 0; --rank) {
-        text += static_cast<char>('1' + rank);
-        text += ' ';
-        for (int file = 0; file < 8; ++file) {
-            text += piece_character(game->position, rank * 8 + file);
-            text += ' ';
-        }
-        text += '\n';
-    }
-    text += "  a b c d e f g h\n";
-    text += game->position.turn() == libchess::Side::White ? "White to move\n" : "Black to move\n";
-    return copy_text(text, output, capacity);
 }
 
 /* Export libchess legal moves as UCI text, normalizing castling notation. */

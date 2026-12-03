@@ -4,7 +4,7 @@ Current integration: ScbCore opts into `cartesian_axes=true` for independent
 A=X / B=Y lead screws with runtime diagonal direction signs and scales. Default
 `cartesian_axes=false` retains standalone CoreXY transforms and bench behavior.
 The shared scheduling, safety and travel checks are reused. ScbCore adds calibration and safe-off/reference
-policy; see [CoreXY integration](../../../docs/COREXY_INTEGRATION.md). The bench and
+policy; see the [MCU protocol](../../../docs/USB_Protocol.md). The bench and
 its component-level hold-on-completion behavior are preserved. The original
 integration-boundary/history notes below describe the state before that handover.
 
@@ -114,41 +114,3 @@ cross a limit even with a legal endpoint; that move safely stops before the
 violating event. Do not use a boundary as a substitute for a physical clearance
 margin. Software numeric bounds also limit motor counts to +/-1 billion steps;
 this is an arithmetic guard, not calibrated travel.
-
-## Tests and changes to existing files
-
-```sh
-sh esp32/tests/run_core_tests.sh
-cmake -S esp32/tests -B /tmp/scb-motor-host
-cmake --build /tmp/scb-motor-host
-ctest --test-dir /tmp/scb-motor-host --output-on-failure
-```
-
-Simulation covers all eight signed CoreXY mappings, unequal motor scales,
-independent drivers, pulse edges and DIR setup, acceleration/deceleration,
-delayed/backward clocks, invalid calibration, endpoint/intermediate limits,
-GPIO failures, stop/reference invalidation, and the bench parser/watchdogs.
-Test constants and test pin indices are synthetic, not hardware calibration.
-
-Only these existing files are changed by the motor addition:
-
-| File | Reason |
-|---|---|
-| `esp32/main/CMakeLists.txt` | Add `motor_control` to existing component dependencies |
-| `esp32/tests/CMakeLists.txt` | Register the new host test executable with CTest |
-| `esp32/tests/run_core_tests.sh` | Compile/run the new tests with the existing sanitizer setup |
-| `esp32/README.md` | Link to the component and S3 bench instructions |
-
-All implementation, S3 harness, calibration parser and motor tests are new files.
-Existing application functions, GPIO assignments, protocol, sensor/LED code,
-electromagnet code, Pi code and release images are unchanged by this addition.
-Pre-existing uncommitted Pi/LED changes are separate from this work.
-
-Validation on the development Mac: portable suites pass with undefined-behavior
-sanitization; the root CMake build and all 11 CTest suites pass. This Mac needed
-an explicit system C++ header search path in the temporary build configuration
-(`-DCMAKE_CXX_FLAGS=-isystem /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1`);
-no repository/compiler setup was changed. The local shell has no `idf.py` or activated ESP-IDF toolchain, so an
-ESP32-S3/S3 firmware build, flashing, GPIO waveforms, motor directions, actual
-travel, force/current/thermal behavior and the final S3 integration still need
-validation in the hardware environment.

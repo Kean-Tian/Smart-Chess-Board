@@ -27,9 +27,7 @@ typedef enum {
     A_HISTORY_PAGE, A_REVIEW, A_REVIEW_STEP, A_GUIDANCE, A_SCAN, A_SQUARE, A_CONFIRM_COMPUTER, A_COACH, A_COACH_RETRY,
     A_RESET_FAULT, A_EXECUTE_COMPUTER, A_AUTOMATED_MOVEMENT, A_QUIT,
     A_LED_OPEN, A_LED_START, A_LED_PAUSE, A_LED_RESUME, A_LED_STOP, A_LED_RESTART,
-    A_LED_COLOR, A_LED_SQUARE, A_LED_CLEAR, A_LED_PATTERN, A_MOTOR_OPEN, A_MOTOR_STOP, A_MOTOR_AUTHORIZE,
-    A_MOTOR_STATUS, A_MOTOR_DETAILS,
-    A_MOTOR_RUN, A_MOTOR_FORM, A_MOTOR_MODE, A_MOTOR_SPEED, A_MOTOR_CM, A_MOTOR_DIRECTION, A_GAME_STOP,
+    A_LED_COLOR, A_LED_SQUARE, A_LED_CLEAR, A_LED_PATTERN, A_MOTOR_OPEN, A_MOTOR_STOP, A_MOTOR_RUN, A_MOTOR_FORM, A_MOTOR_MODE, A_MOTOR_SPEED, A_GAME_STOP,
     A_POSITION_KIND, A_CUSTOM_PIECE, A_CUSTOM_SQUARE, A_CUSTOM_CLEAR,
     A_CUSTOM_VALIDATE, A_PRESET_LOAD, A_FEN_APPLY, A_CUSTOM_PAGE,
     A_PRESET_SAVE, A_PRESET_SECTION, A_PRESET_RENAME, A_PRESET_DELETE, A_PRESET_SUBMIT, A_PRESET_CANCEL
@@ -1283,29 +1281,13 @@ static void click(lv_event_t *event) {
         case A_SQUARE: config.selected_square = (int)hit.value; refresh_live(); break;
         case A_GAME_STOP: command("{\"cmd\":\"motion_stop\"}"); break;
         case A_MOTOR_MODE:
-            motor_mode=(int)hit.value; motor_details_open=false; scb_ui_show(UI_MOTOR_TEST); break;
+            motor_mode=(int)hit.value; scb_ui_show(UI_MOTOR_TEST); break;
         case A_MOTOR_SPEED: scb_ui_release_jog(); motor_prompt(15); break;
-        case A_MOTOR_CM:
-            if(hit.value) { motor_cm=hit.value/10.; scb_ui_show(UI_MOTOR_TEST); }
-            else motor_prompt(13);
-            break;
-        case A_MOTOR_DIRECTION:
-            if(motor_mode==2) motor_direction((int)hit.value);
-            break;
         case A_MOTOR_OPEN:
             /* Navigation never grants diagnostic ownership or actuation rights. */
-            motor_details_open = false; motor_mode=0;
+            motor_mode=0;
             if(!state_flag("$.motor_diagnostics.owned") && !motor_read_block_reason())
                 command("{\"cmd\":\"motor_diag_enter\"}");
-            scb_ui_show(UI_MOTOR_TEST);
-            break;
-        case A_MOTOR_STATUS:
-            if(!motor_read_block_reason())
-                command(state_flag("$.motor_diagnostics.owned") ?
-                        "{\"cmd\":\"motor_diag_refresh\"}" : "{\"cmd\":\"motor_diag_enter\"}");
-            break;
-        case A_MOTOR_DETAILS:
-            motor_details_open = !motor_details_open;
             scb_ui_show(UI_MOTOR_TEST);
             break;
         case A_MOTOR_STOP:
@@ -1314,9 +1296,6 @@ static void click(lv_event_t *event) {
             break;
         case A_MOTOR_RUN: motor_simple_run((int)hit.value); break;
         case A_MOTOR_FORM: motor_form_action(hit.value!=0); break;
-        case A_MOTOR_AUTHORIZE:
-            command("{\"cmd\":\"motor_diag_authorize\",\"enabled\":%s}", state_flag("$.motor_diagnostics.authorized") ? "false" : "true");
-            break;
         case A_LED_OPEN: {
             const char *modes[] = {"auto", "manual", "current"};
             if(command("{\"cmd\":\"led_diag_enter\",\"mode\":\"%s\"}", modes[hit.value]))
@@ -1421,7 +1400,7 @@ void scb_ui_show(UiScreen screen) {
     position.preset_dialog=0;
     position.preset_pending=false;
     position.preset_error=position.preset_submit=position.preset_cancel=NULL;
-    motor_summary = motor_message = motor_authorize = motor_stop = NULL;
+    motor_summary = motor_message = motor_stop = NULL;
     motor_form.panel=NULL;
     current = screen;
     if(entering_presets) preset_request_list();
@@ -1467,11 +1446,7 @@ void scb_ui_init(const char *path) {
     local_notice[0] = '\0';
     player_store_open(&store, path);
     snprintf(database_path, sizeof(database_path), "%s", store.path);
-#ifdef SCB_UI_DEVELOPER_TOOLS
-    ui_bridge_init(&bridge, getenv("SCB_UI_TEST_MODE") != NULL);
-#else
-    ui_bridge_init(&bridge, false);
-#endif
+    ui_bridge_init(&bridge);
     scb_ui_show(UI_HOME);
 }
 void scb_ui_shutdown(void) {
@@ -1546,7 +1521,3 @@ void scb_ui_tick(void) {
         last_live_refresh = now;
     }
 }
-#ifdef SCB_UI_DEVELOPER_TOOLS
-const char *scb_ui_screen_name(UiScreen screen) { return screen_names[screen]; }
-#include "../tests/ui_checks.inc"
-#endif

@@ -14,7 +14,7 @@ struct sqlite3_stmt;
 
 typedef struct {
     int fd;
-    bool disabled, connecting, connected;
+    bool connecting, connected;
     uint32_t last_attempt, last_state;
     char path[104], error[192];
     char incoming[32768], outgoing[8192];
@@ -24,7 +24,7 @@ typedef struct {
     struct sqlite3_stmt *extract;
 } UiBridge;
 
-bool ui_bridge_init(UiBridge *bridge, bool disabled);
+bool ui_bridge_init(UiBridge *bridge);
 void ui_bridge_close(UiBridge *bridge);
 unsigned ui_bridge_poll(UiBridge *bridge, uint32_t now);
 bool ui_bridge_send(UiBridge *bridge, const char *format, ...);
