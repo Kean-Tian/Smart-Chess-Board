@@ -76,6 +76,17 @@ static bool motor_navigation_test(void) {
     for(int i=0;i<4;i++) if(strcmp(lv_textarea_get_text(motor_form.input[i]),expected[i])) return false;
     motor_form_action(false);
     if(!press("directions") || motor_mode!=1) return false;
+    if(!press("direction-speed") || !motor_form.keyboard ||
+       strcmp(lv_textarea_get_text(motor_form.input[0]),"10000")) return false;
+    lv_textarea_set_text(motor_form.input[0],"65536"); motor_form_action(true);
+    if(!motor_form.panel || motor_speed!=10000) return false;
+    lv_textarea_set_text(motor_form.input[0],"500"); motor_form_action(true);
+    if(motor_speed!=500) return false;
+    bridge.outgoing_size=0;
+    for(int i=0;i<4;i++) if(!motor_direction(i)) return false;
+    bridge.outgoing[bridge.outgoing_size]='\0';
+    if(!strstr(bridge.outgoing,"\"start\":500,\"maximum\":500")) return false;
+    motor_speed=10000;
     unsigned directions=0;
     for(unsigned i=0;i<hit_count;i++) if(!strcmp(hits[i].id,"direction")) directions++;
     if(directions!=4 || !motor_stop) return false;

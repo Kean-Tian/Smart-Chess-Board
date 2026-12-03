@@ -1284,7 +1284,7 @@ static void click(lv_event_t *event) {
         case A_GAME_STOP: command("{\"cmd\":\"motion_stop\"}"); break;
         case A_MOTOR_MODE:
             motor_mode=(int)hit.value; motor_details_open=false; scb_ui_show(UI_MOTOR_TEST); break;
-        case A_MOTOR_SPEED: motor_fast=!motor_fast; scb_ui_show(UI_MOTOR_TEST); break;
+        case A_MOTOR_SPEED: scb_ui_release_jog(); motor_prompt(15); break;
         case A_MOTOR_CM:
             if(hit.value) { motor_cm=hit.value/10.; scb_ui_show(UI_MOTOR_TEST); }
             else motor_prompt(13);
