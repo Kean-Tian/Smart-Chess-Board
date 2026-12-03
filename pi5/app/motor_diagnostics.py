@@ -201,8 +201,13 @@ class MotorDiagnostics:
                 if final.kind!='STATUS' or any(values(final).get(k)!='0' for k in ('enabled','busy','failed')):
                     raise ValueError('Diagnostic driver disable not confirmed')
                 return result
-            except BaseException:
-                link.request('STOP',timeout=.6)
+            except BaseException as exc:
+                # The priority stop worker owns shutdown during user cancellation.
+                if cancelled.is_set() and str(exc) in ('STOPPED','Direction released','Diagnostic stopped',
+                                                       'Diagnostic canceled before ARM','Diagnostic canceled after ARM','Magnet test stopped'):
+                    return dict(completed=False,operation=kind,response='Stopped')
+                if not cancelled.is_set():
+                    link.request('STOP',timeout=.6)
                 raise
         self.run_future=self.motion_io.submit(execute)
 
@@ -321,6 +326,7 @@ class MotorDiagnostics:
                 except Exception:
                     if not self.run_future.done(): raise ValueError('Diagnostic worker still pending; ownership retained')
             stopped_status(target)
+            return self.inspect(target) if self.simple_session and not self.closing else None
         self.stop_job = self.stop_io.submit(safe_stop)
 
     def run_demo(self,request):
@@ -418,8 +424,9 @@ class MotorDiagnostics:
         if self.stop_job and self.stop_job.done():
             job, self.stop_job = self.stop_job, None
             try:
-                job.result()
-                self.status = {}
+                status=job.result()
+                self.status = status or {}
+                self.authorized=bool(status and self.simple_session and not self.closing and not self.blocked_reason)
                 self.safe_acknowledged = True
                 self.phase = 'closed' if self.closing else 'error' if self.blocked_reason else 'idle'
                 self.message = (self.blocked_reason + '. ' if self.blocked_reason else '') + 'STOP acknowledged; reference discarded. Verify physical outputs are safe.'

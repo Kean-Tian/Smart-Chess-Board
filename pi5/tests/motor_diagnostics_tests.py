@@ -253,6 +253,22 @@ class IntegratedDiagnosticsTests(unittest.TestCase):
         return dict(cmd='motor_diag_run',steps=steps,start=100,maximum=200,acceleration=200,hardware_confirmed=True)
     def ready(self):
         self.enter();self.core.handle(dict(cmd='motor_diag_authorize',enabled=True))
+    def test_repeated_direction_release_restores_readiness_with_one_stop(self):
+        self.core.handle(dict(cmd='motor_diag_setup'))
+        self.settle(lambda:self.core.motor_diagnostics.state()['confirmation_available'])
+        self.mcu.hold=True
+        for _ in range(3):
+            self.mcu.started.clear();self.mcu.finish.clear()
+            stops=self.mcu.commands.count('STOP')
+            self.core.handle(dict(self.request([1024,0]),hold=True))
+            self.assertTrue(self.mcu.started.wait(1))
+            self.core.handle(dict(cmd='motor_diag_stop'))
+            self.settle(lambda:self.core.motor_diagnostics.state()['confirmation_available'])
+            self.assertEqual(self.mcu.commands.count('STOP'),stops+1)
+            self.assertEqual(self.core.motor_diagnostics.blocked_reason,'')
+            self.assertFalse(self.mcu.armed or self.mcu.moving)
+        self.assertEqual(self.core.fault,'')
+
     def test_reference_profile_is_explicit_bounded_and_single_motor(self):
         self.ready()
         request=dict(cmd='motor_diag_run',steps=[32768,0],profile='reference',hardware_confirmed=True)
