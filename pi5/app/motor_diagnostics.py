@@ -26,6 +26,7 @@ class MotorDiagnostics:
         self.last_progress = 0.
         self.run_kind=''
         self.directional_active=False
+        self.magnet_active=False
         self.run_max_sps=10000
         self.current_action=''
         self.simple_session=False
@@ -196,10 +197,12 @@ class MotorDiagnostics:
                     result=dict(completed=True,steps=steps,issued=[rows[a]['issued'] for a in ('A','B')],profile=profile,rows=rows,response=reply.payload)
                 else:
                     link.request(f'MAGNET_PULSE {ms} CONFIRM',timeout=.6)
+                    self.magnet_active=True
                     until=time.monotonic()+2
                     while True:
                         if cancelled.wait(.02): raise ValueError('Magnet test stopped')
                         status=values(link.request('STATUS',timeout=.6))
+                        self.magnet_active=status.get('magnet')=='1'
                         if status.get('magnet')=='0': break
                         if time.monotonic()>=until: raise TimeoutError('Magnet OFF not verified')
                     result=dict(completed=True,operation='magnet',response='OFF reported; pickup/release not verified')
@@ -347,6 +350,7 @@ class MotorDiagnostics:
                 except Exception:
                     if not self.run_future.done(): raise ValueError('Diagnostic worker still pending; ownership retained')
             stopped_status(target)
+            self.magnet_active=False
             if self.home.reference is not None: self.home.read(target)
             return self.inspect(target) if self.simple_session and not self.closing else None
         self.stop_job = self.stop_io.submit(safe_stop)
@@ -467,7 +471,7 @@ class MotorDiagnostics:
                 self.phase, self.message = 'error', f'Safe shutdown unverified: {exc}. Check outputs physically.'
 
     def state(self):
-        return dict(home_valid=self.home.reference is not None, homing_status=self.home.status, homing_duration=self.home.duration, owned=self.owned, closing=self.closing, phase=self.phase,
+        return dict(magnet_active=self.magnet_active, magnet_busy=self.phase=='running' and self.run_kind=='magnet', home_valid=self.home.reference is not None, homing_status=self.home.status, homing_duration=self.home.duration, owned=self.owned, closing=self.closing, phase=self.phase,
                     authorized=self.authorized, actuation_ready=False,
                     confirmation_available=self.owned and self.authorized and self.phase=='idle' and self.status.get('test')=='1' and not self.closing and not self.run_future and not self.job,
                     progress=self.progress, last_run=self.last_run,

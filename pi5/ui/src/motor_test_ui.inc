@@ -195,6 +195,9 @@ static void motor_simple_run(int op) {
         command("{\"cmd\":\"%s\",\"maximum\":%u}",op==16 ? "motor_diag_home" : "motor_diag_set_home",motor_speed); return;
     }
     if(op==5) { command("{\"cmd\":\"motor_diag_stop\"}"); return; }
+    if(op==4 && state_flag("$.motor_diagnostics.magnet_busy")) {
+        command("{\"cmd\":\"motor_diag_stop\"}"); return;
+    }
     if(op==4) { command("{\"cmd\":\"motor_diag_run\",\"operation\":\"magnet\",\"duration_ms\":1000,\"hardware_confirmed\":true}"); return; }
     motor_prompt(op);
 }
@@ -224,8 +227,7 @@ static void motor_test_page(void) {
             lv_obj_add_event_cb(b,motor_hold_event,LV_EVENT_ALL,(void *)(intptr_t)i);
         }
     }
-    button(root(),"Magnet ON",32,motor_mode ? 956 : 900,320,72,false,"magnet-on",A_MOTOR_RUN,4,NULL);
-    button(root(),"Magnet OFF",368,motor_mode ? 956 : 900,320,72,false,"magnet-off",A_MOTOR_RUN,5,NULL);
+    button(root(),"Magnet: OFF | Tap ON (1 s)",32,motor_mode ? 956 : 900,656,72,false,"magnet-toggle",A_MOTOR_RUN,4,NULL);
     motor_stop=button(root(),"STOP",32,motor_mode ? 1040 : 1010,656,90,true,"motor-stop",A_MOTOR_STOP,0,NULL);
     fault_reset_button=button(root(),"Reset fault",32,1130,656,64,false,"reset-fault",A_RESET_FAULT,0,NULL);
 }
@@ -254,7 +256,13 @@ static void refresh_motor_test(void) {
     } else label_value(motor_summary,connected ? "Board connected":"Board disconnected");
     label_value(motor_message,fault[0] ? fault : !strcmp(phase,"running") ? "Moving / diagnostic active" : ready ? "Ready" : message);
     for(unsigned i=0;i<hit_count;i++) {
-        if(hits[i].action==A_MOTOR_RUN || !strcmp(hits[i].id,"direction"))
+        if(!strcmp(hits[i].id,"magnet-toggle")) {
+            bool busy=state_flag("$.motor_diagnostics.magnet_busy");
+            button_value(hits[i].obj,!connected ? "Magnet: Unknown" :
+                state_flag("$.motor_diagnostics.magnet_active") ? "Magnet: ON | Tap OFF" :
+                busy ? "Magnet: Switching | Tap OFF" : "Magnet: OFF | Tap ON (1 s)");
+            disable(hits[i].obj,!connected || (!busy && !ready));
+        } else if(hits[i].action==A_MOTOR_RUN || !strcmp(hits[i].id,"direction"))
             disable(hits[i].obj,hits[i].action==A_MOTOR_RUN && hits[i].value==5 ? !connected : !motor_held && !ready);
     }
     if(motor_held && (!connected || fault[0])) scb_ui_release_jog();
