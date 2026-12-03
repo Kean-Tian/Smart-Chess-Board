@@ -422,7 +422,40 @@ static void test_timer_diagnostics(void) {
     assert(c.magnet);scb_core_tick(&c,99002);assert(c.magnet);
     scb_core_tick(&c,100002);assert(!c.magnet && !c.armed && f.pins[SCB_PIN_MOTOR_EN]);
 }
+static void test_calibrated_timer_motion(void) {
+    ScbCore c;Fake f;timer_init(&c,&f);configure(&c);
+    cmd(&c,"MOTOR_SCALE 10 12\nPING\nARM\nMOTOR_ENABLE CONFIRM\nMOTOR_REFERENCE 0 0\n",1100);
+    cmd(&c,"@110 MOTOR_COORD 1 0.25 5 60 100 CONFIRM\n",2000);
+    assert(c.moving && c.coordinated_motion && f.diagnostic.plan.coordinated);
+    assert(f.diagnostic.plan.steps[0]==13 && f.diagnostic.plan.steps[1]==9);
+    for(unsigned i=0;i<6;++i) (void)scb_test_alarm(&f.diagnostic,0);
+    scb_core_tick(&c,3000);assert(c.motor.position[0]==6 && c.motor.position[1]==4);
+    for(unsigned i=6;i<13;++i) (void)scb_test_alarm(&f.diagnostic,0);
+    scb_core_tick(&c,4000);contains(&f,"DONE 110 COORDINATED");
+    assert(c.motor.enabled && c.motor.referenced && !c.moving);
+    assert(c.motor.position[0]==13 && c.motor.position[1]==9);
+    cmd(&c,"@111 MOTOR_COORD 1 0 5 60 100 CONFIRM\n",5000);
+    for(unsigned i=0;i<3;++i) (void)scb_test_alarm(&f.diagnostic,0);
+    scb_core_tick(&c,6000);assert(c.motor.position[0]==10 && c.motor.position[1]==12);
+    unsigned pulses=f.x_pulses+f.y_pulses;
+    cmd(&c,"@112 MOTOR_COORD 1 0 5 60 100 CONFIRM\n",7000);
+    assert(f.x_pulses+f.y_pulses==pulses && c.motor.referenced);contains(&f,"DONE 112 COORDINATED");
+    cmd(&c,"MOTION_BEGIN 1000 CONFIRM\nMAGNET ON\n@113 MOTOR_COORD 2 0 5 60 100 CONFIRM\n",8000);
+    assert(c.magnet && f.diagnostic.plan.magnet_hold);
+    for(unsigned i=0;i<12;++i) (void)scb_test_alarm(&f.diagnostic,0);
+    scb_core_tick(&c,9000);assert(c.magnet && c.motor.referenced);
+    cmd(&c,"MAGNET OFF\nMOTION_END\n",10000);assert(!c.magnet && !c.motor.referenced && !c.motor.enabled);
+    timer_init(&c,&f);arm(&c);cmd(&c,"MOTOR_COORD 1 0 10 100 100 CONFIRM\n",2000);
+    for(unsigned i=0;i<10;++i) (void)scb_test_alarm(&f.diagnostic,0);
+    scb_core_tick(&c,3000);c.last_ping=5003000;scb_core_tick(&c,5003000);
+    assert(!strcmp(c.fault,"HOLD_TIMEOUT") && !c.motor.referenced);
+    timer_init(&c,&f);arm(&c);cmd(&c,"MOTION_BEGIN 100 CONFIRM\nMAGNET ON\n",2000);
+    scb_core_tick(&c,102000);assert(!strcmp(c.fault,"TRANSFER_TIMEOUT") && !c.magnet && !c.motor.referenced);
+    timer_init(&c,&f);arm(&c);cmd(&c,"@114 MOTOR_COORD 20 0 10 100 100 CONFIRM\n",2000);
+    assert(!strcmp(c.fault,"LIMIT") && !c.motor.referenced);contains(&f,"QUANTIZATION_MARGIN");
+}
 int main(void) {
+    test_calibrated_timer_motion();
     test_timer_diagnostics();
     test_board(); test_scan_covers_all_64_squares();
     test_sensor_traces_use_the_accepted_frame();

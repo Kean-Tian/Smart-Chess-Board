@@ -42,24 +42,51 @@ bool IRAM_ATTR scb_test_stop(ScbTestMotor *m) {
     return ok;
 }
 bool scb_test_start(ScbTestMotor *m, const ScbTestPlan *p) {
-    if (!scb_test_valid(p) || m->state.enabled || m->state.busy[0] || m->state.busy[1]) return false;
+    if (!scb_test_valid(p) || (m->state.enabled && !(m->plan.coordinated && p->coordinated)) ||
+        m->state.busy[0] || m->state.busy[1]) return false;
     for (unsigned i=0;i<2;++i) {
         int64_t pos=m->state.position[i];
         if ((p->steps[i]>0 && pos>INT64_MAX-p->steps[i]) ||
             (p->steps[i]<0 && pos<INT64_MIN-p->steps[i])) return false;
     }
     m->plan=*p; m->state.failed=false;
+    m->major=(uint32_t)(abs(p->steps[0])>abs(p->steps[1]) ? abs(p->steps[0]) : abs(p->steps[1]));
+    m->emitted=m->error[0]=m->error[1]=0;
     for (unsigned i=0;i<2;++i) {
         m->state.requested[i]=p->steps[i]; m->state.issued[i]=0;
         m->state.busy[i]=p->steps[i]!=0; m->state.speed[i]=p->steps[i] ? p->start : 0;
         if (!m->write(m->ctx,m->dir[i],p->steps[i]>0)) goto fail;
     }
-    if (!m->write(m->ctx,m->magnet,false) || !m->write(m->ctx,m->enable,false)) goto fail;
+    if ((!p->magnet_hold && !m->write(m->ctx,m->magnet,false)) || !m->write(m->ctx,m->enable,false)) goto fail;
     m->state.enabled=true; return true;
 fail:
     m->state.failed=true; (void)scb_test_stop(m); return false;
 }
 uint32_t IRAM_ATTR scb_test_alarm(ScbTestMotor *m, unsigned i) {
+    if (m->plan.coordinated) {
+        if (i || !m->state.enabled || m->state.failed || m->emitted>=m->major) return 0;
+        bool high[2]={false,false};
+        /* Same integer DDA as ScbMotor, clocked by ONE major GPTimer alarm. */
+        for(unsigned j=0;j<2;++j) {
+            m->error[j]+=(uint32_t)abs(m->plan.steps[j]);
+            high[j]=m->error[j]>=m->major;
+            if(high[j]) {
+                m->error[j]-=m->major;
+                if(!m->write(m->ctx,m->step[j],true)) goto fail;
+                ++m->state.issued[j];m->state.position[j]+=m->plan.steps[j]>0 ? 1 : -1;
+            }
+        }
+        m->delay(2);
+        for(unsigned j=0;j<2;++j) if(high[j] && !m->write(m->ctx,m->step[j],false)) goto fail;
+        ++m->emitted;
+        uint32_t remaining=m->major-m->emitted;
+        uint32_t speed=remaining ? scb_test_speed(&m->plan,m->emitted,remaining) : 0;
+        for(unsigned j=0;j<2;++j) {
+            m->state.busy[j]=remaining && m->plan.steps[j];
+            m->state.speed[j]=(uint32_t)((uint64_t)speed*(unsigned)abs(m->plan.steps[j])/m->major);
+        }
+        return speed ? 1000000U/speed : 0;
+    }
     if (i>1 || !m->state.enabled || !m->state.busy[i] || m->state.failed) return 0;
     if (!m->write(m->ctx,m->step[i],true)) goto fail;
     /* Count a successful rising edge even if the subsequent falling edge fails. */

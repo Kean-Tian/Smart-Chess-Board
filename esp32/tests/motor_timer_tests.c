@@ -52,5 +52,18 @@ int main(void) {
     assert(scb_motor_timer_stop(NULL));p.steps[1]=16;fail_start=true;
     assert(!scb_motor_timer_start(NULL,&p));assert(pins[38] && !timers[0].running);
     p.maximum=12000;assert(!scb_motor_timer_start(NULL,&p));
+    fail_start=false;
+    p=(ScbTestPlan){.steps={100,-33},.start=100,.maximum=1000,.acceleration=1000,.coordinated=true};
+    unsigned a0=edges[0],b0=edges[1];assert(scb_motor_timer_start(NULL,&p));
+    assert(timers[0].running && !timers[1].running);
+    for(unsigned i=1;i<=100;++i) {
+        fire(0,true);fire(1,true); /* Timer B must never clock coordinated motion. */
+        assert(edges[0]-a0==i);assert(edges[1]-b0==i*33/100);
+    }
+    assert(scb_motor_timer_state(NULL,&s) && s.enabled && !s.busy[0] && !s.busy[1]);
+    p.steps[0]=0;p.steps[1]=25;assert(scb_motor_timer_start(NULL,&p));
+    a0=edges[0];b0=edges[1];
+    for(unsigned i=0;i<25;++i) fire(0,true);
+    assert(edges[0]==a0 && edges[1]-b0==25);assert(scb_motor_timer_stop(NULL));
     puts("GPTimer adapter tests passed (fake timer/GPIO; not ESP-IDF or physical verification).");
 }

@@ -132,6 +132,67 @@ in `motor_calibration.json` beside the existing player database, with profiles,
 units, mapping observations and verification status; no schema/game record is
 changed. Saving never applies controller settings or enables automated movement.
 
+Calibrated motion reuses that same JSON file. Generate an **offline** blank profile
+and fill every required value from measurements; null fields intentionally fail:
+
+```sh
+pi5/.venv/bin/python pi5/app/calibrated_motion.py --template > /tmp/scb-motion-profile.json
+# Fill measured parameters before storing. Use the directory of the actual DB.
+pi5/.venv/bin/python pi5/app/calibrated_motion.py --profile /tmp/scb-motion-profile.json \
+  --store "$HOME/.local/share/scb/motor_calibration.json" --confirm-measured
+```
+
+Required runtime fields: separate A/B `scales` (emitted STEP/mm), signed CoreXY
+`map`, actual `microsteps`, measured `square_spacing_mm`, file/rank `board_axes`,
+`a1_xy_mm`, X/Y `limits_mm`, approved mm/s and mm/s², `pulse_profile`, pickup,
+release and reference settling times. Transfer additionally needs measured piece
+radii, carriage radius, clearance/uncertainty, explicit mechanical exclusion zones
+(`[]` only after inspection), and worst-case timing overheads. `prepare` includes
+configuration/reference settling plus the initial fresh snapshot; `snapshot` bounds
+each subsequent fresh snapshot; `segment_overhead` includes serial/position queries.
+
+Physical evidence is separate from software validation. After an **actual** check,
+record its operator and evidence location, one named check at a time:
+
+```sh
+pi5/.venv/bin/python pi5/app/calibrated_motion.py \
+  --store "$HOME/.local/share/scb/motor_calibration.json" \
+  --evidence calibration --operator ACTUAL_OPERATOR --reference ACTUAL_LAB_RECORD --confirm-measured
+```
+
+Cartesian checks require `electrical`, `calibration`, `direction_mapping`,
+`travel_limits`, `motor_profile`. Transfer also requires `reference_alignment`,
+`coordinated_motion`, `path_clearance`, `magnet`, `timing`, `piece_transfer`.
+References must describe real checks, including firmware/hardware identity and
+re-enable alignment/backlash uncertainty. Evidence is bound to the exact profile;
+parameter changes invalidate it. Neither saving numbers, software tests nor ACKs
+automatically create evidence. The CLI never opens hardware.
+
+In the existing Motor page: **Read safe status** reloads stored configuration;
+long-press Calibration/config text for explicit **Apply**. **Manual reference**
+records a physically aligned known square. **X/Y jog** accepts signed mm;
+**Move to Square** accepts a1-h8 or `origin` (the last manual reference). Position
+is estimated, not encoder feedback. The unchanged 5 s idle hold still applies;
+expiry/STOP/disable/fault/disconnect invalidates the reference. HOME stays disabled.
+All these actions retain diagnostic ownership and per-request safety confirmation.
+
+Single-piece transfer stays disabled until all transfer evidence and live checks
+pass. It checks the prepared FEN/physical identities, plans clearance-inflated
+routes, performs pickup/carry/OFF/release and fresh snapshot verification, and
+does not commit a diagnostic move to game records. Restore pieces before gameplay.
+Actual game acceptance uses the existing transaction only after a matched final
+snapshot. No safe route/budget means manual fallback, including the existing LED
+instructions. Execution uses one major GPTimer/DDA, never independent timer starts.
+The whole sequence must fit <30 s, magnet ON <5 s and each idle hold <5 s.
+
+Normal Automated Movement remains OFF by default. Full profile-bound evidence,
+new firmware capabilities and the existing explicit `SCB_AUTOMATIC_MOTION=1`
+runtime opt-in are all necessary. Its existing Execute button requests physical
+reference/safety confirmation; blank reference uses an already valid held estimate.
+Never manually move an energized carriage. Missing evidence/geometry/reference,
+captures, en passant, castling and promotions retain manual execution. Nothing
+runs automatically when opening a page, loading a file or toggling the preference.
+
 STOP and exit use the existing priority STOP worker and check safe outputs.
 Leaving a view-only page without diagnostic ownership sends no diagnostic STOP.
 Unknown or failed shutdown retains ownership until a safe stop is verified;

@@ -81,6 +81,20 @@ The native UI uses correlated SNAPSHOT after DONE, rather than a cached BOARD fr
 
 ## Timing and Fault Handling
 
+Calibrated extension (numeric **mechanical** coordinates; no extra rank conversion):
+`MOTION_CAPS` advertises coordinated/transfer support and unchanged timing limits.
+After the seven existing MOTOR_* calibration groups, ARM, MOTOR_ENABLE CONFIRM
+and observed MOTOR_REFERENCE, use `MOTOR_COORD x_mm y_mm start_sps max_sps accel CONFIRM`.
+One GPTimer clocks a shared integer DDA; component transforms/absolute rounding
+and quantization-padded travel bounds are reused. DONE COORDINATED retains a
+reference only while drivers hold enabled, with the existing 5 s idle timeout.
+`MOTION_BEGIN ms CONFIRM` starts a nonextendable 1..30000 ms whole-transfer deadline;
+only this explicit session permits magnet-ON coordinated carry. MAGNET ON retains
+its independent 5 s watchdog. `MOTION_END` disables outputs/disarms/invalidates
+reference; STOP/fault/link loss also abort the session. HOME and ordinary GOTO/MOVE
+retain NO_HOME_SWITCHES/PATH_UNVERIFIED. Host path/evidence gates remain mandatory;
+these engineering commands do not certify physical clearance or successful pickup.
+
 The isolated GPTimer diagnostic extension advertises `test=1` in MOTOR_STATUS.
 `MTEST_STATUS` reports availability/enabled/busy/failure and the 10000 STEP/s cap;
 `MTEST_AXIS A` or `B` reports requested/issued/remaining pulses, signed direction,

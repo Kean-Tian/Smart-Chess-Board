@@ -5,13 +5,15 @@
 #define SCB_TEST_MAX_SPS 10000U
 #define SCB_TEST_MAX_STEPS 32768
 #define SCB_TEST_WAKE_US 100000U
-typedef struct { int32_t steps[2]; uint32_t start, maximum, acceleration; } ScbTestPlan;
+typedef struct { int32_t steps[2]; uint32_t start, maximum, acceleration;
+    bool coordinated,magnet_hold; } ScbTestPlan;
 typedef struct {
     int32_t requested[2]; uint32_t issued[2], speed[2];
     int64_t position[2]; bool busy[2], enabled, failed;
 } ScbTestState;
 typedef struct {
     ScbTestPlan plan; ScbTestState state;
+    uint32_t major,emitted,error[2];
     void *ctx; bool (*write)(void *, unsigned, bool); void (*delay)(unsigned);
     unsigned step[2], dir[2], enable, magnet;
 } ScbTestMotor;

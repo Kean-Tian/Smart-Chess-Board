@@ -1,0 +1,407 @@
+"""Measured runtime configuration, conservative geometry and bounded transport.
+
+Pure planning is not physical verification. All hardware entry points require
+explicit operator attestation bound to this exact configuration fingerprint.
+Logical chess coordinates never pass through the serial rank adapter twice:
+only numeric mechanical coordinates are sent to MOTOR_COORD/MOTOR_REFERENCE.
+"""
+import argparse
+import copy
+import hashlib
+import heapq
+import json
+import math
+import time
+
+from board_game import Game, fen_board, occupancy, expected_occupancy, square
+from motion_timing import transfer_budget
+from ui_hardware import values, stopped_status, fresh_snapshot
+
+BASE_CHECKS=('electrical','calibration','direction_mapping','travel_limits','motor_profile')
+TRANSFER_CHECKS=BASE_CHECKS+('reference_alignment','coordinated_motion','path_clearance','magnet','timing','piece_transfer')
+
+
+def number(value, positive=False):
+    if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or (positive and value<=0):
+        raise ValueError('Every mechanical parameter must be an explicit finite measured value')
+    return value
+
+
+def pair(value,positive=False):
+    if not isinstance(value,list) or len(value)!=2: raise ValueError('Expected two measured coordinates/scales')
+    return [number(v,positive) for v in value]
+
+
+def validate_profile(data):
+    if not isinstance(data,dict): raise ValueError('A measured motion profile is required')
+    p=copy.deepcopy(data)
+    for key in ('scales','square_spacing_mm'): pair(p.get(key),True)
+    pair(p.get('a1_xy_mm'))
+    mapping=p.get('map');axes=p.get('board_axes')
+    if (not isinstance(mapping,list) or len(mapping)!=2 or any(not isinstance(row,list) or len(row)!=2 for row in mapping)
+            or any(isinstance(v,bool) or v not in (-1,1) for row in mapping for v in row)
+            or sum(a*b for a,b in zip(*mapping))!=0):
+        raise ValueError('Measured CoreXY map needs orthogonal +/-1 rows for A/B')
+    if (not isinstance(axes,list) or len(axes)!=2 or any(not isinstance(row,list) or len(row)!=2 for row in axes)
+            or any(isinstance(v,bool) or v not in (-1,0,1) for row in axes for v in row)
+            or any(sum(abs(v) for v in row)!=1 for row in axes)
+            or sum(axes[0][i]*axes[1][i] for i in range(2))!=0):
+        raise ValueError('Board file/rank axes must be a measured signed permutation')
+    limits=p.get('limits_mm')
+    if not isinstance(limits,list) or len(limits)!=2: raise ValueError('Measured X/Y limits required')
+    for row in limits:
+        pair(row)
+        if row[0]>=row[1]: raise ValueError('Travel limits must be increasing')
+    for key in ('speed_mm_s','acceleration_mm_s2'): number(p.get(key),True)
+    profile=p.get('pulse_profile')
+    if not isinstance(profile,list) or len(profile)!=3 or any(isinstance(v,bool) or not isinstance(v,int) for v in profile):
+        raise ValueError('Explicit start/max STEP/s and acceleration STEP/s2 required')
+    if not 1<=profile[0]<=profile[1]<=10000 or not 1<=profile[2]<=1000000:
+        raise ValueError('Pulse profile exceeds existing driver bounds')
+    if p.get('microsteps')!=16 or isinstance(p.get('microsteps'),bool): raise ValueError('Confirm actual 1/16 driver wiring')
+    for key,limit in (('pickup_us',5000000),('release_us',30000000),('reference_settle_us',5000000)):
+        v=p.get(key)
+        if isinstance(v,bool) or not isinstance(v,int) or not 0<=v<limit: raise ValueError('Explicit bounded settling times required')
+    q=sum(1/v for v in p['scales'])
+    if not math.isfinite(q): raise ValueError('Motor scale cannot represent bounded coordinates')
+    for i in range(64):
+        xy=square_xy(p,chr(97+i%8)+str(1+i//8))
+        if not inside(p,xy,q): raise ValueError('All square centres need measured travel and quantization clearance')
+        pulse_target(p,xy,p['a1_xy_mm'])
+    return p
+
+
+def fingerprint(profile):
+    return hashlib.sha256(json.dumps(profile,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+
+def missing_checks(document,transfer=False):
+    p=document.get('parameters') if isinstance(document,dict) else None
+    if p is None: return list(TRANSFER_CHECKS if transfer else BASE_CHECKS)
+    digest=fingerprint(p);evidence=document.get('evidence',{})
+    return [key for key in (TRANSFER_CHECKS if transfer else BASE_CHECKS)
+            if not isinstance(evidence.get(key),dict) or evidence[key].get('fingerprint')!=digest
+            or evidence[key].get('confirmed') is not True or not evidence[key].get('operator')
+            or not evidence[key].get('reference')]
+
+
+def inside(p,point,margin=0):
+    return all(math.isfinite(point[i]) and p['limits_mm'][i][0]+margin<=point[i]<=p['limits_mm'][i][1]-margin for i in range(2))
+
+
+def square_xy(p,name):
+    i=square(name);file=i%8;rank=i//8
+    return tuple(p['a1_xy_mm'][j]+p['board_axes'][0][j]*file*p['square_spacing_mm'][0]
+                 +p['board_axes'][1][j]*rank*p['square_spacing_mm'][1] for j in range(2))
+
+
+def pulse_target(p,point,reference):
+    # Match C llround: ties away from zero, not Python banker's rounding.
+    def rounded(v):
+        if not math.isfinite(v) or abs(v)>1000000000: raise ValueError('Position exceeds controller pulse-coordinate range')
+        return math.floor(v+.5) if v>=0 else math.ceil(v-.5)
+    return tuple(rounded(p['scales'][i]*sum(p['map'][i][j]*(point[j]-reference[j]) for j in range(2))) for i in range(2))
+
+
+def _hits(a,b,rect):
+    """Closed segment/closed AABB test; touching an inflated obstacle is blocked."""
+    lo,hi=0.,1.
+    for i in range(2):
+        d=b[i]-a[i];mn,mx=rect[i],rect[i+2]
+        if d==0:
+            if not mn<=a[i]<=mx: return False
+        else:
+            u,v=(mn-a[i])/d,(mx-a[i])/d
+            lo=max(lo,min(u,v));hi=min(hi,max(u,v))
+            if lo>hi: return False
+    return True
+
+
+def route(p,start,end,rectangles,margin):
+    """Visibility graph over conservative rectangular obstacle envelopes."""
+    if not inside(p,start,margin) or not inside(p,end,margin): raise ValueError('Route endpoint outside verified travel envelope')
+    if any(_hits(start,start,r) or _hits(end,end,r) for r in rectangles): raise ValueError('Route endpoint intersects a clearance envelope')
+    if start==end: return [tuple(start)]
+    nodes=[tuple(start),tuple(end)]
+    for x0,y0,x1,y1 in rectangles:
+        for point in ((x0-margin,y0-margin),(x0-margin,y1+margin),(x1+margin,y0-margin),(x1+margin,y1+margin)):
+            if inside(p,point,margin) and not any(_hits(point,point,r) for r in rectangles): nodes.append(point)
+    distances={0:0.};previous={};queue=[(0.,0)];visited=set()
+    while queue:
+        cost,i=heapq.heappop(queue)
+        if i in visited: continue
+        visited.add(i)
+        if i==1:
+            path=[1]
+            while path[-1]!=0: path.append(previous[path[-1]])
+            return [nodes[n] for n in reversed(path)]
+        for j,b in enumerate(nodes):
+            if j in visited or any(_hits(nodes[i],b,r) for r in rectangles): continue
+            new=cost+math.dist(nodes[i],b)
+            if new<distances.get(j,math.inf):
+                distances[j]=new;previous[j]=i;heapq.heappush(queue,(new,j))
+    raise ValueError('No collision-free verified route; execute the computer move manually')
+
+
+def segment_budget(p,a,b):
+    delta=[b[j]-a[j] for j in range(2)];distance=math.hypot(*delta)
+    # Worst endpoint rounding plus the coordinated DDA envelope; never rely on
+    # a favourable previous rounding residual to make a deadline pass.
+    pulses=math.ceil(max(p['scales'][i]*abs(sum(p['map'][i][j]*delta[j] for j in range(2)))+1 for i in range(2)))
+    if distance==0: return 0
+    if pulses>32768: raise ValueError('Segment exceeds bounded pulse count')
+    start,maximum,acceleration=p['pulse_profile']
+    if pulses/start+.1>=29: raise ValueError('Segment exceeds nominal motion budget')
+    density=pulses/distance
+    if start>math.floor(min(maximum,p['speed_mm_s']*density)) or math.floor(min(acceleration,p['acceleration_mm_s2']*density))<1:
+        raise ValueError('Pulse profile exceeds approved Cartesian speed/acceleration')
+    return (pulses/start+.1+pulses*.000002)*1000000
+
+
+def transfer_settings(p):
+    settings=p.get('transfer')
+    if not isinstance(settings,dict): raise ValueError('Measured collision geometry/timing is missing')
+    radii=settings.get('piece_radii_mm')
+    if not isinstance(radii,dict) or set(radii)!=set('pnbrqk'): raise ValueError('Measure all piece bounding radii')
+    for v in radii.values(): number(v,True)
+    for key in ('carriage_radius_mm','clearance_mm','planner_margin_mm'): number(settings.get(key),True)
+    zones=settings.get('exclusion_zones_mm')
+    if not isinstance(zones,list) or len(zones)>64: raise ValueError('Declare measured exclusion zones explicitly')
+    for z in zones:
+        if not isinstance(z,list) or len(z)!=4: raise ValueError('Exclusion zone needs xmin,ymin,xmax,ymax')
+        for v in z: number(v)
+        if z[0]>=z[2] or z[1]>=z[3]: raise ValueError('Invalid exclusion zone')
+    timing=settings.get('timing_us')
+    if not isinstance(timing,dict): raise ValueError('Measured timing overheads required')
+    for key in ('prepare','snapshot','magnet_on','magnet_off','scheduler_margin','segment_overhead'): number(timing.get(key),True)
+    if (timing['prepare']<p['reference_settle_us'] or timing['prepare']+timing['scheduler_margin']>=5000000
+            or timing['snapshot']+timing['magnet_on']+p['pickup_us']+2*timing['segment_overhead']+timing['scheduler_margin']>=5000000
+            or timing['magnet_off']+p['release_us']+timing['segment_overhead']+timing['scheduler_margin']>=5000000):
+        raise ValueError('Reference/pickup/release would exceed the unchanged 5 s idle motor hold')
+    return settings
+
+
+def transfer_plan(document,fen,move,mask,current_xy):
+    p=validate_profile(document['parameters'])
+    missing=missing_checks(document,True)
+    if missing: raise ValueError('Physical verification missing: '+', '.join(missing))
+    board=fen_board(fen)
+    with Game(fen=fen) as game:
+        if not isinstance(move,str) or move not in game.legal_moves(): raise ValueError('Production rules reject this move')
+    if (len(move)!=4 or square(move[:2]) not in board or square(move[2:]) in board or
+            (board[square(move[:2])].lower()=='k' and abs(square(move[:2])%8-square(move[2:])%8)>1)
+            or (board[square(move[:2])].lower()=='p' and move[0]!=move[2])):
+        raise ValueError('Only single-piece noncapture/nonpromotion moves are eligible')
+    if mask!=occupancy(board): raise ValueError('Fresh sensed occupancy must match accepted position')
+    settings=transfer_settings(p);radii=settings['piece_radii_mm']
+    carriage=settings['carriage_radius_mm'];clearance=settings['clearance_mm']
+    margin=settings['planner_margin_mm']+sum(1/v for v in p['scales'])
+    moving=max(carriage,radii[board[square(move[:2])].lower()])
+    obstacles=[]
+    for i,piece in board.items():
+        if i==square(move[:2]): continue
+        x,y=square_xy(p,chr(97+i%8)+str(1+i//8));r=radii[piece.lower()]+moving+clearance+margin
+        obstacles.append((x-r,y-r,x+r,y+r))
+    zones=settings['exclusion_zones_mm']
+    for z in zones:
+        r=moving+clearance+margin;obstacles.append((z[0]-r,z[1]-r,z[2]+r,z[3]+r))
+    source=square_xy(p,move[:2]);destination=square_xy(p,move[2:])
+    approach=route(p,tuple(current_xy),source,obstacles,margin)
+    carry=route(p,source,destination,obstacles,margin)
+    timing=settings['timing_us']
+    def duration(path): return sum(segment_budget(p,a,b)+timing['segment_overhead'] for a,b in zip(path,path[1:]))
+    budget=transfer_budget(approach_us=duration(approach)+timing['prepare']+timing['snapshot'],pickup_us=p['pickup_us']+timing['magnet_on'],carry_us=duration(carry),
+        magnet_off_us=timing['magnet_off'],release_us=p['release_us'],snapshot_us=timing['snapshot'],
+        scheduler_margin_us=timing['scheduler_margin'],measured=True)
+    if budget['status']!='BOUNDED': raise ValueError('Whole transfer must fit <30 s and magnet ON <5 s; use manual execution')
+    return dict(approach=approach,carry=carry,budget=budget,expected=expected_occupancy(fen,move),fingerprint=fingerprint(p))
+
+
+def apply_profile(link,document,confirmed,cancelled=None):
+    if confirmed is not True: raise ValueError('Explicit calibration application confirmation required')
+    p=validate_profile(document['parameters']);missing=missing_checks(document)
+    if missing: raise ValueError('Unverified calibration: '+', '.join(missing))
+    stopped_status(link)
+    commands=['MOTOR_RESET','MOTOR_MAP '+' '.join(str(v) for row in p['map'] for v in row),
+        'MOTOR_SCALE '+' '.join(format(v,'.12g') for v in p['scales']),
+        'MOTOR_LIMITS '+' '.join(format(v,'.12g') for row in p['limits_mm'] for v in row),
+        f"MOTOR_PROFILE {p['speed_mm_s']:.12g} {p['acceleration_mm_s2']:.12g}",'MOTOR_MICROSTEPS 16',
+        'MOTOR_GEOMETRY '+' '.join(format(v,'.12g') for v in p['square_spacing_mm']+p['a1_xy_mm']),
+        f"MOTOR_TIMING {p['pickup_us']} {p['release_us']}"]
+    try:
+        for command in commands:
+            if cancelled and cancelled.is_set(): raise ValueError('Calibration application stopped')
+            if link.request(command,timeout=.6).kind!='ACK': raise ValueError('Calibration command not acknowledged')
+        status=values(link.request('MOTOR_STATUS',timeout=.6))
+        caps=values(link.request('MOTION_CAPS',timeout=.6))
+        if status.get('config')!='127' or status.get('origin')!='0' or caps.get('coordinated')!='1':
+            raise ValueError('Controller calibration/capability verification failed')
+        return fingerprint(p)
+    except BaseException:
+        link.request('STOP',timeout=.6);raise
+
+
+def position(link):
+    frame=link.request('MOTOR_POSITION',timeout=.6);row=values(frame)
+    if frame.kind!='STATUS' or row.get('estimated')!='1': raise ValueError('Manual mechanical reference required')
+    return pair([float(row['x_mm']),float(row['y_mm'])])
+
+
+def reference(link,p,name,confirmed,cancelled=None):
+    if confirmed is not True: raise ValueError('Manually align carriage and confirm the known square before enabling')
+    point=square_xy(p,name)
+    stopped_status(link)
+    try:
+        if cancelled and cancelled.is_set(): raise ValueError('Reference cancelled')
+        link.request('ARM',timeout=.6)
+        if cancelled and cancelled.is_set(): raise ValueError('Reference cancelled')
+        link.request('MOTOR_ENABLE CONFIRM',timeout=.6)
+        if cancelled:
+            if cancelled.wait(p['reference_settle_us']/1000000): raise ValueError('Reference settling cancelled')
+        else: time.sleep(p['reference_settle_us']/1000000)
+        if cancelled and cancelled.is_set(): raise ValueError('Reference cancelled')
+        link.request(f'MOTOR_REFERENCE {point[0]:.12g} {point[1]:.12g}',timeout=.6)
+        return position(link)
+    except BaseException:
+        link.request('STOP',timeout=.6);raise
+
+
+def move_xy(link,p,target,cancelled,deadline=None):
+    point=pair(list(target));current=position(link)
+    if not inside(p,point,sum(1/v for v in p['scales'])): raise ValueError('Cartesian target outside calibrated limits')
+    nominal=segment_budget(p,current,point)
+    if cancelled.is_set() or (deadline is not None and time.monotonic()+nominal/1000000>=deadline):
+        raise ValueError('Movement cancelled or remaining whole-transfer time is insufficient')
+    rates=' '.join(str(v) for v in p['pulse_profile'])
+    reply=link.request(f'MOTOR_COORD {point[0]:.12g} {point[1]:.12g} {rates} CONFIRM',timeout=min(30,deadline-time.monotonic()) if deadline else 30,wait_done=True)
+    if reply.kind!='DONE' or cancelled.is_set(): raise ValueError('Coordinated movement did not complete')
+    return position(link)
+
+
+def execute_transfer(link,document,fen,move,mask,cancelled,*,reference_square=None,reference_confirmed=False):
+    """No game mutation here. Caller accepts only our correlated fresh snapshot."""
+    p=validate_profile(document['parameters'])
+    # Validate EVERYTHING geometrical/timing before the first ARM/enable.
+    current=square_xy(p,reference_square) if reference_square else position(link)
+    plan=transfer_plan(document,fen,move,mask,current)
+    if reference_square and reference_confirmed is not True: raise ValueError('Physical reference confirmation required')
+    deadline=time.monotonic()+30
+    try:
+        if cancelled.is_set(): raise ValueError('Transfer cancelled')
+        if reference_square:
+            apply_profile(link,document,True,cancelled)
+            reference(link,p,reference_square,reference_confirmed,cancelled)
+        initial,_=fresh_snapshot(link)
+        if initial!=mask: raise ValueError('Physical board changed before approach')
+        remaining_budget=(plan['budget']['total_us']-p['transfer']['timing_us']['prepare'])/1000000
+        if time.monotonic()+remaining_budget>=deadline: raise TimeoutError('Preparation consumed the remaining whole-transfer budget')
+        caps=values(link.request('MOTION_CAPS',timeout=.6))
+        if caps.get('transfer')!='1': raise ValueError('Coordinated transfer firmware is required')
+        link.request(f'MOTION_BEGIN {max(1,int((deadline-time.monotonic())*1000))} CONFIRM',timeout=.6)
+        for target in plan['approach'][1:]: move_xy(link,p,target,cancelled,deadline)
+        if cancelled.is_set(): raise ValueError('Transfer cancelled before pickup')
+        before_pickup,_=fresh_snapshot(link)
+        if before_pickup!=mask: raise ValueError('Physical board changed before pickup')
+        timing=p['transfer']['timing_us']
+        reserve=(plan['budget']['magnet_on_upper_us']+p['release_us']+timing['snapshot'])/1000000
+        if time.monotonic()+reserve>=deadline: raise TimeoutError('Approach consumed the remaining verified transfer budget')
+        magnet_at=time.monotonic()
+        link.request('MAGNET ON',timeout=.6)
+        if cancelled.wait(p['pickup_us']/1000000): raise ValueError('Pickup cancelled')
+        for target in plan['carry'][1:]:
+            if time.monotonic()-magnet_at>=5: raise TimeoutError('Magnet budget exhausted')
+            move_xy(link,p,target,cancelled,min(deadline,magnet_at+5-timing['magnet_off']/1000000-timing['scheduler_margin']/1000000))
+        link.request('MAGNET OFF',timeout=.6)
+        if time.monotonic()-magnet_at>=5: raise TimeoutError('Magnet OFF missed deadline')
+        if cancelled.wait(p['release_us']/1000000): raise ValueError('Release cancelled')
+        link.request('MOTION_END',timeout=.6)  # Disable -> reference becomes invalid.
+        stopped_status(link)
+        snapshot,barrier=fresh_snapshot(link)
+        if cancelled.is_set() or time.monotonic()>=deadline or snapshot!=plan['expected']:
+            raise ValueError('Fresh physical occupancy or whole-transfer deadline failed')
+        return snapshot,barrier
+    finally:
+        link.request('STOP',timeout=.6)
+        if time.monotonic()>=deadline: raise TimeoutError('Whole transfer/cleanup exceeded 30 seconds')
+
+
+def template():
+    return dict(scales=[None,None],map=[[None,None],[None,None]],microsteps=16,
+        square_spacing_mm=[None,None],a1_xy_mm=[None,None],board_axes=[[None,None],[None,None]],
+        limits_mm=[[None,None],[None,None]],speed_mm_s=None,acceleration_mm_s2=None,
+        pulse_profile=[None,None,None],pickup_us=None,release_us=None,reference_settle_us=None,
+        transfer=dict(piece_radii_mm=dict.fromkeys('pnbrqk'),carriage_radius_mm=None,
+            clearance_mm=None,planner_margin_mm=None,exclusion_zones_mm=None,
+            timing_us=dict.fromkeys(('prepare','snapshot','magnet_on','magnet_off','scheduler_margin','segment_overhead'))))
+
+
+class CalibratedMotion:
+    """State-loop-owned cache. Reading state never sends a hardware command."""
+    def __init__(self,store):
+        self.store=store;self.document=None;self.error='';self.applied=None
+        self.link=None;self.capabilities={};self.capability_link=None;self.estimated_xy=None;self.manual_origin=None
+        self.reload()
+    def reload(self):
+        try:
+            document=self.store.profile()
+            if self.document and (not document or document['fingerprint']!=self.document['fingerprint']): self.invalidate()
+            self.document=document;self.error=''
+        except (OSError,ValueError,KeyError,TypeError) as exc:
+            self.document=None;self.error=str(exc);self.invalidate()
+        return self.document
+    def invalidate(self):
+        self.applied=None;self.estimated_xy=None;self.manual_origin=None
+    def observe(self,link,status=None):
+        if link is not self.link:
+            self.link=link;self.invalidate();self.capabilities={};self.capability_link=None
+        if status is not None and status.get('origin')!='1': self.estimated_xy=None
+    def accept_caps(self,link,caps):
+        if link is self.link:
+            self.capabilities=caps;self.capability_link=link
+    def readiness(self,runtime,link,*,fault='',diagnostic_owned=False):
+        document=self.document or {}
+        base=missing_checks(document);checks=missing_checks(document,True)
+        capable=(link is not None and link is self.capability_link and
+                 self.capabilities.get('coordinated')=='1' and self.capabilities.get('transfer')=='1')
+        geometry_error=''
+        if document:
+            try: transfer_settings(document['parameters'])
+            except ValueError as exc: geometry_error=str(exc)
+        available=bool(document and not checks and not geometry_error and runtime and capable and not fault and not diagnostic_owned)
+        referenced=(self.estimated_xy is not None and self.applied==document.get('fingerprint') and link is self.link)
+        return dict(ready=available and referenced,can_reference=available,runtime_opt_in=bool(runtime),
+                    calibration_verified=bool(document and not base),
+                    path_clearance_verified=bool(document and 'path_clearance' not in checks),
+                    motion_integration_verified=bool(document and 'coordinated_motion' not in checks and 'piece_transfer' not in checks),
+                    missing_verification=checks,reason=('Ready for validated path planning; occupancy and whole-transfer budget still required.' if available and referenced else
+                        'Not ready: '+(self.error or geometry_error or ('hardware evidence missing: '+', '.join(checks) if checks else
+                        'runtime opt-in / firmware capability / exclusive ownership / fault / mechanical reference required.'))))
+    def state(self):
+        transfer_verified=False
+        if self.document and not missing_checks(self.document,True):
+            try: transfer_settings(self.document['parameters']);transfer_verified=True
+            except ValueError: pass
+        return dict(profile_loaded=self.document is not None,applied_fingerprint=self.applied,
+                    applied=bool(self.document and self.applied==self.document['fingerprint']),
+                    estimated_xy_mm=self.estimated_xy,reference_valid=self.estimated_xy is not None,
+                    calibration_ready=bool(self.document and not missing_checks(self.document)),
+                    transfer_verified=transfer_verified,
+                    origin_xy_mm=self.manual_origin,
+                    error=self.error,missing_verification=missing_checks(self.document or {},True))
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description='Offline measured motion configuration. Never opens hardware.')
+    parser.add_argument('--template',action='store_true');parser.add_argument('--profile')
+    parser.add_argument('--store');parser.add_argument('--confirm-measured',action='store_true')
+    parser.add_argument('--evidence',choices=TRANSFER_CHECKS);parser.add_argument('--operator');parser.add_argument('--reference')
+    args=parser.parse_args()
+    if args.template: print(json.dumps(template(),indent=2))
+    elif args.store:
+        from motor_calibration import MotorCalibration
+        store=MotorCalibration(args.store)
+        if args.profile: store.save_profile(json.loads(open(args.profile).read()),args.confirm_measured)
+        elif args.evidence: store.attest(args.evidence,args.operator,args.reference,args.confirm_measured)
+        else: parser.error('Use --profile or --evidence')
+        print('Configuration saved offline. No controller apply, enable, movement or hardware verification was performed.')
+    else: parser.error('Use --template or --store')

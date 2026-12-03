@@ -43,6 +43,8 @@ typedef struct {
     unsigned scan_frames, frame_us, max_frame_us, scan_misses, debounce_us;
     bool armed, moving, magnet;
     bool test_motion; /* Exclusive timer owner; normal CoreXY tick is suspended. */
+    bool coordinated_motion;
+    int64_t coordinated_start[2],transfer_deadline;
     int64_t magnet_pulse_until;
     ScbMotor motor; /* Calibrated owner; test_motion exclusively selects GPTimer instead. */
     ScbMotorConfig motor_config;

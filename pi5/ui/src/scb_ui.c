@@ -1082,7 +1082,7 @@ static void refresh_live(void) {
             button_value(computer_confirm, value);
         } else lv_obj_add_flag(computer_confirm, LV_OBJ_FLAG_HIDDEN);
         disable(computer_confirm, !active || paused || !known || !replacement_needed || state_flag("$.restore") || !state_flag("$.computer_action.placement_matches"));
-        bool automatic = state_flag("$.automated_movement") && state_flag("$.automated_movement_ready") &&
+        bool automatic = state_flag("$.automated_movement") && (state_flag("$.automated_movement_ready") || state_flag("$.automated_movement_readiness.can_reference")) &&
                          state_flag("$.automatic_motion_enabled") && state_flag("$.computer_action.automatic_eligible");
         if(automatic) lv_obj_remove_flag(automatic_button, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(automatic_button, LV_OBJ_FLAG_HIDDEN);
@@ -1233,9 +1233,7 @@ static void click(lv_event_t *event) {
         case A_SCAN: command("{\"cmd\":\"scan\"}"); break;
         case A_RESET_FAULT: command("{\"cmd\":\"reset_fault\"}"); break;
         case A_EXECUTE_COMPUTER: {
-            char move[8];
-            if(ui_json_text(&bridge, bridge.state, "$.computer_move", move, sizeof(move)))
-                command("{\"cmd\":\"execute_computer\",\"move\":\"%s\"}", move);
+            motor_prompt(11);
             break;
         }
         case A_SQUARE: config.selected_square = (int)hit.value; refresh_live(); break;
@@ -1624,6 +1622,30 @@ static bool motor_navigation_test(void) {
     if(!motor_form.panel || !label_bounds(root())) return false;
     motor_form_action(false);
     if(bridge.outgoing_size!=saved_outgoing) return false;
+    snprintf(bridge.state,sizeof(bridge.state),"{\"board_connected\":true,\"motor_diagnostics\":{\"owned\":true,\"phase\":\"idle\",\"authorized\":true,\"confirmation_available\":true,\"status\":{\"config\":\"127\",\"test\":\"1\"},\"calibrated_motion\":{\"calibration_ready\":true,\"applied\":true,\"reference_valid\":true}}}");
+    bridge.last_state=lv_tick_get();refresh_live();
+    lv_obj_send_event(motor_details,LV_EVENT_LONG_PRESSED,NULL);
+    if(!motor_form.panel || motor_form.operation!=8 || motor_form.keyboard || !label_bounds(root())) return false;
+    motor_form_action(false);
+    motor_prompt(7);
+    if(!motor_form.panel || !label_bounds(root())) return false;
+    lv_textarea_set_text(motor_form.input[0],"a1");motor_form_action(true);
+    bridge.outgoing[bridge.outgoing_size]='\0';
+    if(!strstr(bridge.outgoing+saved_outgoing,"\"action\":\"reference\"")) return false;
+    bridge.outgoing_size=saved_outgoing;
+    motor_prompt(9);
+    if(!motor_form.panel || !label_bounds(root())) return false;
+    lv_textarea_set_text(motor_form.input[0],"0.1");lv_textarea_set_text(motor_form.input[1],"-0.2");
+    motor_form_action(true);bridge.outgoing[bridge.outgoing_size]='\0';
+    if(!strstr(bridge.outgoing+saved_outgoing,"\"delta_mm\":[0.1,-0.2]")) return false;
+    bridge.outgoing_size=saved_outgoing;
+    snprintf(bridge.state,sizeof(bridge.state),"{\"board_connected\":true,\"active\":true,\"mode\":\"pvc\",\"computer_move\":\"e2e4\",\"automated_movement_readiness\":{\"can_reference\":true}} ");
+    scb_ui_show(UI_INSTRUCTIONS);motor_prompt(11);
+    if(!motor_form.panel || motor_form.return_screen!=UI_INSTRUCTIONS || !label_bounds(root())) return false;
+    lv_textarea_set_text(motor_form.input[0],"e3");motor_form_action(true);
+    bridge.outgoing[bridge.outgoing_size]='\0';
+    if(current!=UI_INSTRUCTIONS || !strstr(bridge.outgoing+saved_outgoing,"\"reference_square\":\"e3\"")) return false;
+    bridge.outgoing_size=saved_outgoing;
     bridge.connected=saved_connected; bridge.disabled=saved_disabled;
     bridge.last_state=saved_last_state;
     memcpy(bridge.state,saved_state,sizeof(saved_state));

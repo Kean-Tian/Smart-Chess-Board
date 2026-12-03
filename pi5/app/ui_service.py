@@ -26,6 +26,7 @@ from ui_hardware import execute_motion, reset_fault, stopped_status, fresh_snaps
 from led_diagnostics import LedDiagnostics
 from motor_diagnostics import MotorDiagnostics
 from motor_calibration import MotorCalibration
+from calibrated_motion import CalibratedMotion, execute_transfer, square_xy, transfer_plan
 from setup_leds import SetupLeds, placement_colors
 from position_presets import PRESETS, validate_position
 from user_position_presets import UserPositionPresets
@@ -68,8 +69,9 @@ class UiCore:
         self.led_diagnostics = LedDiagnostics(self.led_io, now)
         self.stop_io = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scb-stop")
         self.stop_job = None
-        self.motor_diagnostics = MotorDiagnostics(self.io, self.stop_io,self.motion_io,
-            MotorCalibration(store.path.parent / 'motor_calibration.json'))
+        calibration=MotorCalibration(store.path.parent / 'motor_calibration.json')
+        self.calibrated_motion=CalibratedMotion(calibration)
+        self.motor_diagnostics = MotorDiagnostics(self.io, self.stop_io,self.motion_io,calibration,self.calibrated_motion)
         self.motion_job = self.led_job = None
         self.motion_cancel = threading.Event()
         self.motion_context = None
@@ -95,16 +97,12 @@ class UiCore:
         self.board_barrier = 0.0
 
     def automatic_movement_readiness(self):
-        """Read-only capability gate, deliberately closed pending hardware review.
-
-        STATUS origin/steps and SCB_AUTOMATIC_MOTION are necessary legacy gates,
-        not evidence of integrated CoreXY, calibration or collision-free paths.
-        No runtime request or environment variable can assert these verifications.
+        """Closed by default: require profile-bound physical evidence, firmware
+        capability and explicit runtime opt-in. Request booleans cannot supply
+        verification; each transfer still needs current geometry/occupancy/budget.
         """
-        return {"ready": False, "runtime_opt_in": bool(self.automatic_motion),
-                "calibration_verified": False, "path_clearance_verified": False,
-                "motion_integration_verified": False,
-                "reason": "Not ready: hardware setup and movement paths need verification. Follow the manual move instructions."}
+        return self.calibrated_motion.readiness(self.automatic_motion,self.link,fault=self.fault,
+                                                diagnostic_owned=self.motor_diagnostics.owned or self.led_diagnostics.owned)
 
     def stop_motion(self):
         # STOP uses the short-request worker, so a long MOVE wait cannot delay it.
@@ -117,6 +115,7 @@ class UiCore:
 
     def latch_fault(self, reason):
         self.fault = str(reason)
+        self.calibrated_motion.invalidate()
         self.motor_diagnostics.stop(self.link)
         self.led_diagnostics.stop(exit_mode=True)
         self.check_after = None
@@ -329,17 +328,32 @@ class UiCore:
             if not self.session.automated_movement:
                 raise ValueError("Automated Movement is OFF; follow the manual move instructions")
             readiness = self.automatic_movement_readiness()
-            if not readiness["ready"]:
+            reference_square=request.get('reference_square')
+            confirmed_reference=request.get('reference_confirmed') is True and request.get('hardware_confirmed') is True
+            if not readiness["ready"] and not (readiness.get('can_reference') and confirmed_reference and isinstance(reference_square,str)):
                 raise ValueError(readiness["reason"])
             if not self.automatic_motion:
                 raise ValueError("Automatic motion is not enabled; execute the move manually")
             if self.fault or not self.link or self.motion_job or self.job:
                 raise ValueError("Resolve faults and wait for board operations to finish")
             move = request.get("move")
-            self.session.begin_motion(move)
+            document=self.calibrated_motion.document
+            if document:
+                if request.get('hardware_confirmed') is not True: raise ValueError('Confirm actual carriage alignment and hardware safety')
+                if reference_square is not None: square_xy(document['parameters'],reference_square)
             self.motion_cancel = threading.Event()
             self.motion_context = (self.link, self.session.generation, move)
-            self.motion_job = self.motion_io.submit(execute_motion, self.link, move, self.motion_cancel)
+            if document:
+                current=square_xy(document['parameters'],reference_square) if reference_square else self.calibrated_motion.estimated_xy
+                if current is None: raise ValueError('Explicit mechanical reference required')
+                fen=self.session.game.fen();mask=self.session.mask
+                self.motion_context+=("plan",fen,mask,document,reference_square,confirmed_reference)
+                self.motion_job = self.motion_io.submit(transfer_plan,document,fen,move,mask,current)
+            else:
+                self.session.begin_motion(move)
+                # Compatibility executor remains unreachable behind real readiness
+                # without a profile; existing protocol fixtures exercise it.
+                self.motion_job = self.motion_io.submit(execute_motion, self.link, move, self.motion_cancel)
         elif cmd == "end":
             if not self.session.active and self.session.game_id:
                 return None
@@ -403,6 +417,17 @@ class UiCore:
             diagnostic.run(request)
         elif cmd == "motor_diag_measure":
             diagnostic.save_measurement(request)
+        elif cmd == "motor_diag_calibrated":
+            if self.job: raise ValueError('Wait for board I/O to finish')
+            diagnostic.run_calibrated(request)
+        elif cmd == "motor_diag_transfer":
+            if request.get('identity_confirmed') is not True:
+                raise ValueError('Piece identities remain unverified: confirm actual piece types/colors match the prepared FEN before transfer')
+            if self.job or not self.session.game or not self.session.synchronized():
+                raise ValueError('Prepare and physically verify the current board before a diagnostic transfer')
+            move=request.get('move')
+            if move not in self.session.game.legal_moves(): raise ValueError('Production rules reject this diagnostic move')
+            diagnostic.run_transfer(self.session.game.fen(),self.session.mask,move,request.get('hardware_confirmed'))
         else:
             if not diagnostic.owned or not diagnostic.authorized:
                 raise ValueError("Explicit operator authorization is required")
@@ -444,7 +469,10 @@ class UiCore:
     def poll_board(self, diagnostics=False):
         # 只请求对局需要的整盘数据和状态；MCU 持续独立扫描。
         result = {"owned_motion": self.session.motion_active or
-                  (self.motor_diagnostics.owned and self.motor_diagnostics.phase=='running')}
+                  (self.motor_diagnostics.owned and (self.motor_diagnostics.phase=='running' or self.motor_diagnostics.holding or self.motor_diagnostics.stop_job is not None))}
+        if self.calibrated_motion.document and self.calibrated_motion.capability_link is not self.link:
+            try: result['motion_caps']=fields(self.link.request('MOTION_CAPS',timeout=.6))
+            except (DeviceError,ValueError): result['motion_caps']={}
         started = time.monotonic()
         try:
             self.link.request("SCAN", timeout=0.6)
@@ -468,6 +496,7 @@ class UiCore:
     def update(self):
         # 收取 USB 任务结果和 MCU 事件，再推进游戏时钟与提示。
         now = self.now()
+        self.calibrated_motion.observe(self.link)
         if now - self.last_ports > 2:
             self.available_ports = ports()
             configured = os.environ.get("SCB_SERIAL_PORT", "")
@@ -492,6 +521,8 @@ class UiCore:
                         self.session.message = "Reconnected. Fault remains latched; resolve it and use Reset fault."
                 elif kind == "poll":
                     self.board_status = result["status"]
+                    self.calibrated_motion.observe(self.link,self.board_status)
+                    if 'motion_caps' in result: self.calibrated_motion.accept_caps(self.link,result['motion_caps'])
                     self.scan_round_trip_ms = result["round_trip_ms"]
                     if "timing" in result or "diagnostic_error" in result:
                         self.scan_timing = result.get("timing", {})
@@ -554,11 +585,16 @@ class UiCore:
                                 self.latch_fault("Invalid board data")
                                 raise ValueError("Invalid board data")
                             raw = int(frame.payload, 16)
+                            if (self.motion_context and len(self.motion_context)>3 and self.motion_context[3]=='plan'
+                                    and raw!=self.motion_context[5]):
+                                self.motion_cancel.set()  # No actuation after a board change during preflight.
                             self.session.on_board(raw)
                             if self.check_after is not None and self.session.board_generation > self.check_after:
                                 self.session.check()
                                 self.check_after = None
                         elif frame.kind == "EVENT":
+                            if (self.motion_context and len(self.motion_context)>3 and self.motion_context[3]=='plan'
+                                    and frame.payload.startswith('AMBIGUOUS')): self.motion_cancel.set()
                             self.session.event(frame.payload)
                         elif frame.kind == "SENSOR":
                             row = fields(frame)
@@ -566,7 +602,9 @@ class UiCore:
                                 self.sensor_rows[row["mux"]] = row
                         elif frame.kind == "HELLO":
                             self.session.ready = False
-                            if self.session.active:
+                            self.calibrated_motion.invalidate()
+                            self.calibrated_motion.capabilities={};self.calibrated_motion.capability_link=None
+                            if self.session.active or self.motor_diagnostics.owned:
                                 self.latch_fault("Board restarted")
                         elif frame.kind == "FAULT":
                             self.latch_fault(frame.payload)
@@ -579,15 +617,29 @@ class UiCore:
             job, context = self.motion_job, self.motion_context
             self.motion_job = self.motion_context = None
             try:
-                mask, barrier = job.result()
+                result = job.result()
                 if (context[0] is not self.link or context[1] != self.session.generation or
                         self.motion_cancel.is_set() or self.fault):
                     raise ValueError("Interrupted motion cannot advance the game")
-                self.board_barrier = barrier
-                self.session.finish_motion(context[2], mask)
+                if len(context)>3 and context[3]=='plan':
+                    if (self.session.paused or not self.session.active or self.session.game.fen()!=context[4]
+                            or self.session.restore or self.session.ambiguous or self.session.computer_move!=context[2]
+                            or not self.session.synchronized()):
+                        raise ValueError('Position changed while planning; use manual instructions')
+                    self.session.begin_motion(context[2]);self.motion_context=context[:3]
+                    self.motion_job=self.motion_io.submit(execute_transfer,self.link,context[6],context[4],context[2],context[5],
+                        self.motion_cancel,reference_square=context[7],reference_confirmed=context[8])
+                else:
+                    mask,barrier=result
+                    self.board_barrier = barrier
+                    self.session.finish_motion(context[2], mask)
+                    self.calibrated_motion.estimated_xy=None
             except Exception as exc:
-                self.session.cancel_motion()
-                self.latch_fault(str(exc))
+                if len(context)>3 and context[3]=='plan':
+                    self.notice=f'Automatic execution unavailable: {exc}. Follow manual computer-move instructions.'
+                else:
+                    self.session.cancel_motion()
+                    self.latch_fault(str(exc))
         self.session.tick()
         if self.session.motion_active and (self.session.paused or not self.session.active):
             self.latch_fault("Motion interrupted by game pause or expiry")
@@ -595,7 +647,8 @@ class UiCore:
             self.session.maybe_search()
         self.session.refresh_computer_feedback(allowed=not (
             self.fault or self.led_diagnostics.owned or self.motor_diagnostics.owned
-            or self.motion_job is not None or self.session.motion_active))
+            or (self.motion_job is not None and not (self.motion_context and len(self.motion_context)>3 and self.motion_context[3]=='plan'))
+            or self.session.motion_active))
         self.feedback_update()
         self.led_diagnostics.update(self.link, normal_busy=self.led_job is not None)
         self.motor_diagnostics.update(self.link)
@@ -603,6 +656,7 @@ class UiCore:
     def state(self):
         # 诊断页面复用同一串口，不另开连接，也不会驱动电机或修改局面。
         state = self.session.state()
+        state['calibrated_motion']=self.calibrated_motion.state()
         state["setup_leds"] = self.setup_leds.state()
         age = None if self.session.board_at is None else max(0, round((self.now() - self.session.board_at) * 1000))
         state.update({"type": "state", "board_connected": self.link is not None,

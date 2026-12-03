@@ -23,11 +23,12 @@ static bool alarm_cb(gptimer_handle_t timer,const gptimer_alarm_event_data_t *ev
     unsigned axis=*(unsigned *)ctx;
     portENTER_CRITICAL_ISR(&lock);
     if (!accepting) { portEXIT_CRITICAL_ISR(&lock); return false; }
+    if (motor.plan.coordinated && axis!=0) { portEXIT_CRITICAL_ISR(&lock); return false; }
     uint64_t now=0;
     if (gptimer_get_raw_count(timer,&now)!=ESP_OK) {
         motor.state.failed=true; (void)scb_test_stop(&motor);
     }
-    if (!motor.state.failed && motor.state.busy[axis] && now<next_due[axis]) {
+    if (!motor.state.failed && (motor.state.busy[0] || motor.state.busy[1]) && now<next_due[axis]) {
         portEXIT_CRITICAL_ISR(&lock); return false;
     }
     uint32_t interval=scb_test_alarm(&motor,axis);
@@ -72,7 +73,7 @@ bool scb_motor_timer_start(void *ctx,const ScbTestPlan *plan) {
     bool ok=scb_test_start(&motor,plan);
     portEXIT_CRITICAL(&lock);
     if (!ok) return false;
-    for(unsigned i=0;i<2;++i) if(plan->steps[i]) {
+    for(unsigned i=0;i<2;++i) if(plan->coordinated ? i==0 : plan->steps[i]!=0) {
         gptimer_alarm_config_t alarm={.alarm_count=SCB_TEST_WAKE_US+1000000U/plan->start};
         portENTER_CRITICAL(&lock); next_due[i]=alarm.alarm_count; portEXIT_CRITICAL(&lock);
         if (gptimer_set_raw_count(timers[i],0)!=ESP_OK ||
@@ -81,7 +82,7 @@ bool scb_motor_timer_start(void *ctx,const ScbTestPlan *plan) {
         }
     }
     portENTER_CRITICAL(&lock); accepting=true; portEXIT_CRITICAL(&lock);
-    for(unsigned i=0;i<2;++i) if(plan->steps[i] && gptimer_start(timers[i])!=ESP_OK) {
+    for(unsigned i=0;i<2;++i) if((plan->coordinated ? i==0 : plan->steps[i]!=0) && gptimer_start(timers[i])!=ESP_OK) {
         (void)scb_motor_timer_stop(NULL); return false;
     }
     return true;

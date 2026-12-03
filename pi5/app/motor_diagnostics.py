@@ -7,12 +7,14 @@ from ui_hardware import stopped_status, values
 import threading
 import time
 from motor_calibration import measurement
+from calibrated_motion import apply_profile, reference, position, move_xy, square_xy, missing_checks,execute_transfer
 
 
 class MotorDiagnostics:
-    def __init__(self, io, stop_io, motion_io=None, calibration=None):
+    def __init__(self, io, stop_io, motion_io=None, calibration=None, motion=None):
         self.io, self.stop_io = io, stop_io
         self.motion_io, self.calibration = motion_io or io, calibration
+        self.motion=motion;self.holding=False
         self.run_future = None
         self.cancel = threading.Event()
         self.last_run = None
@@ -20,6 +22,7 @@ class MotorDiagnostics:
         self.run_epoch = 0
         self.last_progress = 0.
         self.run_kind=''
+        self.current_action=''
         self.saved=[]; self.storage_error=''
         if calibration:
             try: self.saved=calibration.records()[-8:]
@@ -57,13 +60,26 @@ class MotorDiagnostics:
         if not self.owned or self.closing or self.phase != 'idle' or self.job or self.stop_job:
             raise ValueError('Finish safe status/STOP before reading motor configuration')
         self.phase = 'checking'
+        if self.motion: self.motion.reload()
         self.message = 'Reading safe output and calibration status; no actuation.'
-        self.job = (self.epoch, self.io.submit(self.inspect, self.link))
+        if self.holding:
+            link=self.link
+            def held_status():
+                live=values(link.request('STATUS',timeout=.6))
+                frame=link.request('MOTOR_STATUS',timeout=.6);row=values(frame)
+                if (frame.kind!='STATUS' or live.get('fault')!='NONE' or live.get('moving')!='0'
+                        or live.get('magnet')!='0' or row.get('enabled')!='1' or row.get('origin')!='1'):
+                    raise ValueError('Held reference no longer valid; STOP and align again')
+                return dict(held_status=row,estimated_position=position(link))
+            self.job=(self.epoch,self.io.submit(held_status))
+        else: self.job = (self.epoch, self.io.submit(self.inspect, self.link))
 
     def enter(self, link):
         if self.owned:
             raise ValueError('Exit the current motor diagnostic session first')
         self.epoch += 1
+        if self.motion:
+            self.motion.observe(link);self.motion.reload()
         self.last_run=None; self.progress={}
         self.owned, self.closing, self.authorized = True, False, False
         self.phase, self.message = 'checking', 'Reading safe output and calibration status; no actuation.'
@@ -75,7 +91,7 @@ class MotorDiagnostics:
         if not self.owned or self.closing or self.phase != 'idle' or not isinstance(enabled, bool):
             raise ValueError('Read safe controller status before authorizing future diagnostics')
         self.authorized = enabled
-        self.message = 'Authorization recorded. Confirm actual current, mode and clearance for each test. Cartesian and automated gameplay remain unverified.'
+        self.message = 'Authorization recorded. Confirm current, mode and clearance per test. Calibrated operations and gameplay retain their verification gates.'
 
     @staticmethod
     def validate(steps, start, maximum, acceleration):
@@ -166,10 +182,51 @@ class MotorDiagnostics:
         self.message=f"Saved {record['motor']} candidate {record['steps_per_mm']:.6g} STEP pulses/mm. Review forward/reverse backlash and CoreXY geometry; gameplay remains disabled."
         return record
 
+    def run_calibrated(self,request):
+        if (not self.motion or not self.owned or not self.authorized or self.phase!='idle' or self.job
+                or self.run_future or self.stop_job or self.closing or request.get('hardware_confirmed') is not True):
+            raise ValueError('Authorize diagnostics and explicitly confirm hardware safety first')
+        document=self.motion.reload()
+        if not document or missing_checks(document): raise ValueError('Store measured calibration and its physical evidence first')
+        action=request.get('action');p=document['parameters'];link=self.link
+        self.current_action=action
+        if action not in ('apply','reference','xy','square','origin','position'): raise ValueError('Unknown calibrated action')
+        if action!='apply' and self.motion.applied!=document['fingerprint']:
+            raise ValueError('Explicitly apply this exact calibration before reference/movement')
+        if action=='xy':
+            from calibrated_motion import pair
+            pair(request.get('delta_mm'))
+        if action in ('square','reference'): square_xy(p,request.get('square'))
+        self.cancel=threading.Event();cancelled=self.cancel
+        self.run_kind='calibrated';self.run_epoch=self.epoch;self.phase='running'
+        self.safe_acknowledged=False;self.last_run=None
+        def execute():
+            try:
+                if action=='apply':
+                    digest=apply_profile(link,document,True,cancelled)
+                    return dict(completed=True,operation='calibrated',applied=digest,status=self.inspect(link),response='Calibration declarations applied; reference invalid.')
+                if action=='reference': point=reference(link,p,request['square'],True,cancelled)
+                elif action=='position': point=position(link)
+                else:
+                    current=position(link)
+                    point=(tuple(current[i]+request['delta_mm'][i] for i in range(2)) if action=='xy'
+                           else self.motion.manual_origin if action=='origin' else square_xy(p,request['square']))
+                    if point is None: raise ValueError('Manual origin is invalid; align/reference again')
+                    point=move_xy(link,p,point,cancelled)
+                if cancelled.is_set(): raise ValueError('Calibrated operation stopped')
+                return dict(completed=True,operation='calibrated',point=point,holding=True,
+                            origin=point if action=='reference' else None,
+                            response='Estimated position only. Existing 5 s idle hold still applies.')
+            except BaseException:
+                link.request('STOP',timeout=.6);raise
+        self.run_future=self.motion_io.submit(execute)
+
     def stop(self, link=None, *, exit_mode=False):
         if not self.owned:
             return
         self.authorized = False
+        self.holding=False
+        if self.motion: self.motion.invalidate()
         self.last_run=None
         self.cancel.set()
         self.closing = self.closing or exit_mode
@@ -189,6 +246,23 @@ class MotorDiagnostics:
             stopped_status(target)
         self.stop_job = self.stop_io.submit(safe_stop)
 
+    def run_transfer(self,fen,mask,move,confirmed):
+        if (not self.motion or not self.owned or not self.authorized or self.phase!='idle' or self.job or self.run_future
+                or self.stop_job or self.closing or confirmed is not True):
+            raise ValueError('Explicit safety confirmation and exclusive idle diagnostics required')
+        document=self.motion.reload()
+        if (not document or missing_checks(document,True) or self.motion.applied!=document['fingerprint']
+                or self.motion.estimated_xy is None):
+            raise ValueError('Verified transfer profile and live mechanical reference required')
+        link=self.link;self.cancel=threading.Event();cancelled=self.cancel
+        self.run_epoch=self.epoch;self.run_kind='transfer';self.phase='running'
+        self.progress={};self.last_run=None;self.safe_acknowledged=False
+        self.message='One verified-path diagnostic transfer; no game transaction will be committed.'
+        def execute():
+            snapshot,_=execute_transfer(link,document,fen,move,mask,cancelled)
+            return dict(completed=True,operation='transfer',response=f'Fresh occupancy {snapshot:016X} matched; no game record changed.')
+        self.run_future=self.motion_io.submit(execute)
+
     def update(self, link):
         if self.run_future and self.run_future.done():
             job,self.run_future=self.run_future,None
@@ -196,7 +270,13 @@ class MotorDiagnostics:
                 result=job.result()
                 if self.run_epoch==self.epoch and not self.closing:
                     self.last_run=result; self.progress=result.get('rows',{})
-                    self.phase='idle'; self.safe_acknowledged=True
+                    self.phase='idle';self.holding=result.get('holding',False);self.safe_acknowledged=not self.holding
+                    if self.motion:
+                        if result.get('operation')=='transfer': self.motion.invalidate()
+                        if result.get('applied'): self.motion.applied=result['applied']
+                        if 'point' in result: self.motion.estimated_xy=list(result['point'])
+                        if result.get('origin') is not None: self.motion.manual_origin=list(result['origin'])
+                    if result.get('status'): self.status=result['status']
                     self.message='DONE: issued pulses complete; physical displacement unverified. '+result.get('response','')
             except Exception as exc:
                 if self.run_epoch==self.epoch:
@@ -204,6 +284,10 @@ class MotorDiagnostics:
         if self.phase=='running' and self.run_kind=='motor' and not self.job and time.monotonic()-self.last_progress>.2:
             self.last_progress=time.monotonic()
             self.job=(self.epoch,self.io.submit(self.pulse_status,self.link))
+        elif (self.phase=='running' and self.run_kind=='calibrated' and self.current_action in ('xy','square','origin','position')
+                and not self.job and time.monotonic()-self.last_progress>.2):
+            self.last_progress=time.monotonic()
+            self.job=(self.epoch,self.io.submit(lambda:dict(estimated_position=position(self.link))))
         if self.owned and link is not self.link and not self.stop_job:
             self.link = link
             self.stop(link, exit_mode=True)
@@ -212,11 +296,18 @@ class MotorDiagnostics:
             try:
                 status = job.result()
                 if epoch == self.epoch and not self.closing:
+                    if 'held_status' in status:
+                        self.status=status['held_status'];self.phase='idle'
+                        if self.motion: self.motion.estimated_xy=status['estimated_position']
+                        return
+                    if 'estimated_position' in status:
+                        if self.phase=='running' and self.motion: self.motion.estimated_xy=status['estimated_position']
+                        return
                     if 'A' in status:
                         if self.phase=='running': self.progress=status
                         return
                     self.status, self.phase, self.safe_acknowledged = status, 'idle', True
-                    self.message = ('GPTimer diagnostics available: authorize prompts, then confirm hardware safety for each test. Cartesian/gameplay movement stays disabled.'
+                    self.message = ('GPTimer diagnostics available: confirm safety per test. Calibrated operations require the measured profile/evidence; gameplay remains gated.'
                                     if status.get('test')=='1' else 'Not ready: measured calibration, hardware and path verification are required.')
             except Exception as exc:
                 if epoch == self.epoch:
@@ -241,6 +332,7 @@ class MotorDiagnostics:
                     confirmation_available=self.owned and self.authorized and self.phase=='idle' and self.status.get('test')=='1' and not self.closing and not self.run_future and not self.job,
                     progress=self.progress, last_run=self.last_run,
                     saved_measurements=self.saved, storage_error=self.storage_error,
+                    calibrated_motion=self.motion.state() if self.motion else {},holding=self.holding,
                     message=self.message, status=self.status, safe_acknowledged=self.safe_acknowledged)
 
     def close(self, link):
