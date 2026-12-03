@@ -14,6 +14,7 @@ from scb_link import Frame
 from ui_service import UiCore
 from ui_game import START_OCCUPANCY
 from motion_timing import transfer_budget
+from motor_calibration import MotorCalibration, measurement
 
 
 class Mcu:
@@ -152,6 +153,42 @@ class DiagnosticTests(unittest.TestCase):
         self.settle(lambda: not self.core.motor_diagnostics.owned)
         self.assertIn('STOP',self.mcu.commands)
 
+    def test_uncalibrated_status_refresh_is_read_only_and_needs_no_authorization(self):
+        self.enter()
+        before = self.core.session.state()
+        records = list(self.store.db.iterdump())
+        self.assertEqual(self.core.motor_diagnostics.status['config'], '0')
+        self.core.handle(dict(cmd='motor_diag_refresh'))
+        self.settle(lambda: self.core.motor_diagnostics.phase == 'idle')
+        self.assertEqual(self.mcu.commands.count('MOTOR_STATUS'), 2)
+        self.assertEqual(self.core.motor_diagnostics.status['magnet'], '0')
+        self.assertFalse(self.core.motor_diagnostics.authorized)
+        self.assertFalse(self.core.motor_diagnostics.state()['actuation_ready'])
+        self.assertEqual(before, self.core.session.state())
+        self.assertEqual(records, list(self.store.db.iterdump()))
+        self.assertFalse(any(c.startswith(('ARM','MOTOR_ENABLE','MAGNET','GOTO','MOVE','MOTOR_JOG','MOTOR_XY')) for c in self.mcu.commands))
+
+    def test_read_refresh_preserves_connection_fault_game_and_stop_guards(self):
+        with self.assertRaises(ValueError): self.core.handle(dict(cmd='motor_diag_refresh'))
+        self.enter()
+        for flag in ('active', 'paused'):
+            setattr(self.core.session,flag,True)
+            with self.assertRaises(ValueError): self.core.handle(dict(cmd='motor_diag_refresh'))
+            setattr(self.core.session,flag,False)
+        self.core.led_diagnostics.owned = True
+        with self.assertRaises(ValueError): self.core.handle(dict(cmd='motor_diag_refresh'))
+        self.core.led_diagnostics.owned = False
+        self.core.fault = 'LIMIT'
+        with self.assertRaises(ValueError): self.core.handle(dict(cmd='motor_diag_refresh'))
+        self.core.fault = ''
+        self.core.link = None
+        with self.assertRaises(ValueError): self.core.handle(dict(cmd='motor_diag_refresh'))
+        self.core.link = self.mcu
+        self.core.motor_diagnostics.closing = True
+        with self.assertRaises(ValueError): self.core.handle(dict(cmd='motor_diag_refresh'))
+        self.core.motor_diagnostics.closing = False
+        self.assertFalse(self.core.automatic_movement_readiness()['ready'])
+
 
 class TimingTests(unittest.TestCase):
     def test_whole_transfer_and_magnet_limits_are_independent(self):
@@ -164,6 +201,128 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(transfer_budget(**dict(parts,carry_us=5_000_000),measured=True)['status'],'BLOCKED')
         with self.assertRaises(ValueError): transfer_budget(**dict(parts,carry_us=float('nan')))
         with self.assertRaises(ValueError): transfer_budget(**parts,measured='yes')
+
+
+class TimerMcu(Mcu):
+    """Software protocol fixture only; counts are not physical verification."""
+    def __init__(self):
+        super().__init__()
+        self.steps=[0,0]; self.issued=[0,0];self.moving=False;self.armed=False
+        self.started=threading.Event();self.finish=threading.Event();self.hold=False;self.stopped=False
+        self.short_count=False
+    def request(self,command,**kwargs):
+        if command=='MOTOR_STATUS':
+            frame=super().request(command,**kwargs)
+            return Frame('STATUS',frame.request_id,frame.payload+' test=1')
+        if command=='STATUS':
+            self.commands.append(command)
+            return Frame('STATUS',1,f'armed={int(self.armed)} moving={int(self.moving)} magnet=0 fault=NONE')
+        if command=='MTEST_STATUS':
+            self.commands.append(command)
+            return Frame('STATUS',1,f'available=1 enabled={int(self.moving)} busy={int(self.moving)} failed=0 limit=10000')
+        if command.startswith('MTEST_AXIS '):
+            self.commands.append(command);i=int(command.endswith('B'));n=self.steps[i]
+            return Frame('STATUS',1,f'requested={n} issued={self.issued[i]} remaining={abs(n)-self.issued[i]} sps=0 dir={1 if n>0 else -1 if n<0 else 0} busy={int(self.moving and bool(n))}')
+        if command=='ARM': self.armed=True
+        if command=='STOP':
+            self.armed=self.moving=False;self.stopped=True;self.finish.set()
+        if command.startswith('MOTOR_TEST '):
+            self.commands.append(command);parts=command.split();self.steps=list(map(int,parts[1:3]));self.issued=[0,0]
+            self.armed=self.moving=True;self.stopped=False;self.started.set()
+            if self.hold:
+                self.issued=[min(3,abs(n)) for n in self.steps]
+                if not self.finish.wait(2): raise TimeoutError('Software fixture timeout')
+            if self.stopped: raise ValueError('STOPPED')
+            self.issued=[abs(n)-(1 if self.short_count and n else 0) for n in self.steps]
+            self.armed=self.moving=False
+            return Frame('DONE',1,'MOTION')
+        if command.startswith('MAGNET_PULSE '): self.armed=False
+        return super().request(command,**kwargs)
+
+
+class IntegratedDiagnosticsTests(unittest.TestCase):
+    def setUp(self):
+        DiagnosticTests.setUp(self)
+        self.mcu=TimerMcu();self.core.link=self.mcu
+    def tearDown(self):
+        self.mcu.finish.set();DiagnosticTests.tearDown(self)
+    settle=DiagnosticTests.settle
+    enter=DiagnosticTests.enter
+    def request(self,steps):
+        return dict(cmd='motor_diag_run',steps=steps,start=100,maximum=200,acceleration=200,hardware_confirmed=True)
+    def ready(self):
+        self.enter();self.core.handle(dict(cmd='motor_diag_authorize',enabled=True))
+    def test_independent_both_directions_and_persistent_measurements(self):
+        self.ready()
+        for steps,dx,dy in [([16,0],1.,1.),([-16,0],-.9,-.9),([0,16],1.,-1.),([0,-16],-1.,1.)]:
+            self.core.handle(self.request(steps))
+            self.settle(lambda:self.core.motor_diagnostics.last_run is not None)
+            run=self.core.motor_diagnostics.last_run
+            self.assertEqual(run['issued'],[abs(n) for n in steps])
+            self.assertEqual(self.core.motor_diagnostics.progress['A']['remaining'],0)
+            self.core.handle(dict(cmd='motor_diag_measure',dx_mm=dx,dy_mm=dy,confirmed=True))
+        records=MotorCalibration(self.core.motor_diagnostics.calibration.path).records()
+        self.assertEqual(len(records),4)
+        self.assertEqual(records[0]['steps_per_mm'],8.)
+        self.assertAlmostEqual(records[1]['steps_per_mm'],16/1.8)
+        self.assertEqual([r['corexy_map_candidate'] for r in records],[[1,1],[1,1],[1,-1],[1,-1]])
+        self.assertFalse(self.core.automatic_movement_readiness()['ready'])
+        self.assertEqual(self.store.history()['total'],0)
+    def test_confirmation_profile_and_calibration_guards(self):
+        self.ready()
+        for changed in (dict(hardware_confirmed=False),dict(maximum=12000),dict(steps=[32769,0]),dict(start=1,steps=[1000,0])):
+            with self.assertRaises(ValueError): self.core.handle(dict(self.request([16,0]),**changed))
+        self.assertNotIn('ARM',self.mcu.commands)
+        for flag in ('active','paused'):
+            setattr(self.core.session,flag,True)
+            with self.assertRaises(ValueError): self.core.handle(self.request([16,0]))
+            setattr(self.core.session,flag,False)
+        for kind in ('motor_diag_xy','motor_diag_reference','motor_diag_square','motor_diag_transfer'):
+            with self.assertRaises(ValueError): self.core.handle(dict(cmd=kind))
+        with self.assertRaises(ValueError): self.core.handle(dict(cmd='motor_diag_measure',dx_mm=1,dy_mm=1,confirmed=True))
+    def test_stop_priority_cancels_motion_without_late_rearm(self):
+        self.ready();self.mcu.hold=True
+        self.core.handle(self.request([100,0]));self.assertTrue(self.mcu.started.wait(1))
+        self.core.handle(dict(cmd='motor_diag_stop'))
+        self.settle(lambda:self.core.motor_diagnostics.stop_job is None and self.core.motor_diagnostics.run_future is None)
+        self.assertFalse(self.mcu.moving);self.assertFalse(self.mcu.armed)
+        self.assertIsNone(self.core.motor_diagnostics.last_run)
+        self.assertEqual(self.mcu.commands.count('ARM'),1)
+        self.assertTrue(self.core.motor_diagnostics.safe_acknowledged)
+    def test_incomplete_counts_fail_and_magnet_is_bounded(self):
+        self.ready();self.mcu.short_count=True
+        self.core.handle(self.request([16,0]))
+        self.settle(lambda:self.core.motor_diagnostics.phase=='error' and self.core.motor_diagnostics.stop_job is None)
+        self.assertIsNone(self.core.motor_diagnostics.last_run)
+        self.assertIn('STOP',self.mcu.commands)
+        self.core.handle(dict(cmd='motor_diag_exit'))
+        self.settle(lambda:not self.core.motor_diagnostics.owned)
+        self.ready()
+        with self.assertRaises(ValueError): self.core.handle(dict(cmd='motor_diag_run',operation='magnet',duration_ms=5001,hardware_confirmed=True))
+        self.core.handle(dict(cmd='motor_diag_run',operation='magnet',duration_ms=100,hardware_confirmed=True))
+        self.settle(lambda:self.core.motor_diagnostics.last_run is not None)
+        self.assertIn('MAGNET_PULSE 100 CONFIRM',self.mcu.commands)
+    def test_disconnect_during_test_invalidates_result_and_retains_unknown_ownership(self):
+        self.ready();self.mcu.hold=True
+        self.core.handle(self.request([100,0]));self.assertTrue(self.mcu.started.wait(1))
+        self.core.link=None;self.core.motor_diagnostics.update(None)
+        self.mcu.finish.set()
+        self.settle(lambda:self.core.motor_diagnostics.run_future is None and self.core.motor_diagnostics.stop_job is None)
+        self.assertTrue(self.core.motor_diagnostics.owned)
+        self.assertFalse(self.core.motor_diagnostics.safe_acknowledged)
+        self.assertIsNone(self.core.motor_diagnostics.last_run)
+        self.assertFalse(self.core.motor_diagnostics.authorized)
+        self.core.link=self.mcu
+        self.settle(lambda:not self.core.motor_diagnostics.owned)
+    def test_invalid_storage_preserved_and_measurement_rejects_nonphysical_inputs(self):
+        self.ready()
+        run=dict(completed=True,steps=[16,0],issued=[16,0],profile=[100,200,200])
+        for dx,dy in ((0,0),(1,0),(float('nan'),1),(True,1)):
+            with self.assertRaises(ValueError): measurement(run,dx,dy,True)
+        path=self.core.motor_diagnostics.calibration.path
+        path.write_text('invalid file')
+        with self.assertRaises(ValueError): self.core.motor_diagnostics.calibration.save(measurement(run,1,1,True))
+        self.assertEqual(path.read_text(),'invalid file')
 
 
 if __name__=='__main__':unittest.main()

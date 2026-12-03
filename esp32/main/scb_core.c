@@ -33,7 +33,9 @@ static void reply(ScbCore *c, const char *kind, unsigned id, const char *what) {
 
 /* Release the magnet, disable motor drivers and clear STEP outputs. */
 static bool power_off(ScbCore *c) {
-    bool ok = scb_motor_stop(&c->motor) == SCB_MOTOR_OK;
+    bool ok = !c->io.test_stop || c->io.test_stop(c->io.ctx);
+    c->test_motion=false; c->magnet_pulse_until=0;
+    ok = (scb_motor_stop(&c->motor) == SCB_MOTOR_OK) && ok;
     ok = c->io.write(c->io.ctx, SCB_PIN_MAGNET, false) && ok;
     c->magnet = false;
     return ok;
@@ -314,9 +316,9 @@ static void start_motor_result(ScbCore *c, unsigned id, ScbMotorResult result, i
 
 /* Dispatch complete commands to status, sensing, LED, motion and stop handlers. */
 static void command(ScbCore *c, char *line, int64_t now) {
-    char *args[7]; unsigned n = 0, id = 0; char *save = NULL;
+    char *args[9]; unsigned n = 0, id = 0; char *save = NULL;
     for (char *t = strtok_r(line, " \t\r", &save); t; t = strtok_r(NULL, " \t\r", &save)) {
-        if (n == 7) { reply(c, "ERR", 0, "ARGS"); return; }
+        if (n == 9) { reply(c, "ERR", 0, "ARGS"); return; }
         args[n++] = t;
     }
     if (!n) return;
@@ -328,6 +330,44 @@ static void command(ScbCore *c, char *line, int64_t now) {
         if (!--n) { reply(c, "ERR", id, "ARGS"); return; }
     }
     const char *cmd = args[0];
+    if (!strcmp(cmd,"MTEST_STATUS") && n==1) {
+        ScbTestState s;
+        bool available=c->io.test_state && c->io.test_state(c->io.ctx,&s);
+        emit(c,"STATUS %u available=%u enabled=%u busy=%u failed=%u limit=10000",id,
+             available,available && s.enabled,available && (s.busy[0]||s.busy[1]),available && s.failed);
+        return;
+    }
+    if (!strcmp(cmd,"MTEST_AXIS") && n==2 && (!strcmp(args[1],"A")||!strcmp(args[1],"B"))) {
+        ScbTestState s; unsigned i=!strcmp(args[1],"B");
+        if (!c->io.test_state || !c->io.test_state(c->io.ctx,&s)) { reply(c,"ERR",id,"UNAVAILABLE"); return; }
+        emit(c,"STATUS %u requested=%ld issued=%u remaining=%u sps=%u dir=%d busy=%u",id,
+             (long)s.requested[i],s.issued[i],(unsigned)abs(s.requested[i])-s.issued[i],s.speed[i],
+             s.requested[i]>0 ? 1 : s.requested[i]<0 ? -1 : 0,s.busy[i]); return;
+    }
+    if (!strcmp(cmd,"MOTOR_TEST") && n==8) {
+        if (!require_armed(c,id,now)) return;
+        if (c->magnet || c->motor.enabled || c->snapshot_pending) { reply(c,"ERR",id,"BUSY"); return; }
+        long v[5];
+        if (strcmp(args[6],"0") || strcmp(args[7],"CONFIRM16")) goto bad_args;
+        for(unsigned i=0;i<5;++i) if(!integer(args[i+1],-1000000,1000000,&v[i])) goto bad_args;
+        ScbTestPlan p={.steps={(int32_t)v[0],(int32_t)v[1]},.start=(uint32_t)v[2],
+                      .maximum=(uint32_t)v[3],.acceleration=(uint32_t)v[4]};
+        if (!scb_test_valid(&p)) goto bad_args;
+        if (!c->io.test_start || !c->io.test_state || !c->io.test_stop) { reply(c,"ERR",id,"UNAVAILABLE"); return; }
+        if (!power_off(c)) { scb_core_fault(c,"GPIO"); return; }
+        if (!c->io.test_start(c->io.ctx,&p)) { scb_core_fault(c,"MOTOR_TIMER"); reply(c,"ERR",id,"MOTOR_TIMER"); return; }
+        c->test_motion=c->moving=true; c->move_id=id; c->move_started=now;
+        reply(c,"ACK",id,"MOTOR_TEST"); return;
+    }
+    if (!strcmp(cmd,"MAGNET_PULSE") && n==3) {
+        if (!require_armed(c,id,now)) return;
+        long ms;
+        if (!integer(args[1],1,1000,&ms) || strcmp(args[2],"CONFIRM")) goto bad_args;
+        if (c->motor.enabled || c->magnet || c->snapshot_pending) { reply(c,"ERR",id,"BUSY"); return; }
+        if (!c->io.write(c->io.ctx,SCB_PIN_MAGNET,true)) { scb_core_fault(c,"GPIO"); return; }
+        c->magnet=true; c->magnet_started=now; c->magnet_pulse_until=now+ms*1000;
+        reply(c,"ACK",id,"MAGNET_PULSE"); return;
+    }
     if (!strcmp(cmd, "PING") && n == 1) {
         c->last_ping = now; reply(c, "ACK", id, "PING"); return;
     }
@@ -424,9 +464,11 @@ static void command(ScbCore *c, char *line, int64_t now) {
     }
     if (configure_motor(c, args, n, id, now)) return;
     if (!strcmp(cmd, "MOTOR_STATUS") && n == 1) {
-        emit(c, "STATUS %u config=%u required=%u origin=%u enabled=%u moving=%u microsteps=%u verified=0", id,
+        ScbTestState test_state;
+        unsigned test=c->io.test_state && c->io.test_state(c->io.ctx,&test_state);
+        emit(c, "STATUS %u config=%u required=%u origin=%u enabled=%u moving=%u microsteps=%u verified=0 test=%u", id,
              c->calibration_fields, SCB_MOTOR_CALIBRATION_FIELDS, c->motor.referenced,
-             c->motor.enabled, c->motor.moving, c->microsteps); return;
+             c->motor.enabled, c->motor.moving, c->microsteps,test); return;
     }
     if (!strcmp(cmd, "MOTOR_POSITION") && n == 1) {
         double x, y; ScbMotorResult r = scb_motor_position(&c->motor, &x, &y);
@@ -498,7 +540,8 @@ static void command(ScbCore *c, char *line, int64_t now) {
         if (on && !require_armed(c, id, now)) return;
         if (on && c->motor.enabled) { reply(c,"ERR",id,"MOTOR_ACTIVE"); return; }
         if (!c->io.write(c->io.ctx, SCB_PIN_MAGNET, on)) { scb_core_fault(c, "GPIO"); return; }
-        if (on && !c->magnet) c->magnet_started = now;
+        if (on && !c->magnet) { c->magnet_started = now; c->magnet_pulse_until=0; }
+        if (!on) c->magnet_pulse_until=0;
         c->magnet = on;
         reply(c, "ACK", id, cmd); return;
     }
@@ -572,6 +615,10 @@ static bool motion_watchdogs(ScbCore *c, int64_t now) {
     if ((c->armed || c->moving || c->magnet) && now - c->last_ping >= SCB_LINK_TIMEOUT_US) {
         scb_core_fault(c, "LINK_TIMEOUT"); return false;
     }
+    if (c->magnet && c->magnet_pulse_until && now>=c->magnet_pulse_until) {
+        if (!power_off(c)) { scb_core_fault(c,"GPIO"); return false; }
+        c->armed=false;
+    }
     if (c->magnet && now - c->magnet_started >= SCB_MAGNET_MAX_US) {
         scb_core_fault(c, "MAGNET_TIMEOUT"); return false;
     }
@@ -586,9 +633,17 @@ static bool motion_watchdogs(ScbCore *c, int64_t now) {
 }
 static void motion_tick(ScbCore *c, int64_t now) {
     if (!motion_watchdogs(c, now) || !c->moving) return;
-    ScbMotorResult result = scb_motor_tick(&c->motor, now);
-    if (result != SCB_MOTOR_OK) { scb_core_fault(c, scb_motor_result_name(result)); return; }
-    if (!c->motor.moving) {
+    bool busy;
+    if (c->test_motion) {
+        ScbTestState s;
+        if (!c->io.test_state(c->io.ctx,&s) || s.failed) { scb_core_fault(c,"MOTOR_TIMER"); return; }
+        busy=s.busy[0] || s.busy[1];
+    } else {
+        ScbMotorResult result = scb_motor_tick(&c->motor, now);
+        if (result != SCB_MOTOR_OK) { scb_core_fault(c, scb_motor_result_name(result)); return; }
+        busy=c->motor.moving;
+    }
+    if (!busy) {
         /* One-shot diagnostics: disable immediately and never preserve a reference
          * after losing holding torque. DONE is pulse completion, not relocation. */
         if (!power_off(c)) { scb_core_fault(c, "GPIO"); return; }

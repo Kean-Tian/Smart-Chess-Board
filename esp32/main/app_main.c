@@ -1,5 +1,6 @@
 #include "board_pins.h"
 #include "scb_core.h"
+#include "motor_timer.h"
 #include "driver/gpio.h"
 #include "driver/rmt_tx.h"
 #include "driver/rmt_encoder.h"
@@ -233,8 +234,12 @@ void app_main(void) {
     ESP_ERROR_CHECK(rmt_new_copy_encoder(&encoder, &led_encoder));
     ESP_ERROR_CHECK(rmt_enable(led_channel));
     configASSERT(xTaskCreate(led_writer, "scb_led", 3072, NULL, 3, NULL) == pdPASS);
+    /* Timer allocation never enables drivers. Failure leaves diagnostics absent;
+     * sensing, LEDs and ordinary manual gameplay can still run. */
+    (void)scb_motor_timer_init();
     ScbIo io = {.write = write_pin, .read = read_pin,
-        .show_leds = show_leds, .emit = emit_frame, .stats = read_stats};
+        .show_leds = show_leds, .emit = emit_frame, .stats = read_stats,
+        .test_start=scb_motor_timer_start,.test_stop=scb_motor_timer_stop,.test_state=scb_motor_timer_state};
     if (!scb_core_init(&core, io, esp_timer_get_time())) {
         scb_core_fault(&core, "INIT");
         for (;;) vTaskDelay(pdMS_TO_TICKS(1000));

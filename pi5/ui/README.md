@@ -100,13 +100,40 @@ Board disconnect, stale sensor data or local UI-controller loss pauses an active
 ## Motor & Magnet Test preparation
 
 Board Test now includes **Motor & Magnet Test** alongside Sensor Test and LED
-Test. It requires an existing connection, no active/paused game, no motion or LED
-owner, and no unresolved fault. Opening reads STATUS/MOTOR_STATUS only. All jog,
-magnet, Cartesian, reference, square and transfer controls remain disabled while
-calibration/hardware/path verification is missing. **Authorize future tests**
-records consent only; it cannot enable those controls or send ARM.
+Test. Its page and **Calibration / config** read-only view are always accessible,
+including when disconnected, uncalibrated or viewing during an active/paused game.
+Page navigation does not grant hardware ownership. Reading STATUS/MOTOR_STATUS
+requires a connection, no active/paused game, no motion or LED owner, no USB
+operation in progress and no unresolved fault. **Read safe status** retries that
+read when the conditions are satisfied; completed calibration is not required.
+The page shows connection, last reported motor/magnet state, calibration field
+declarations, microstep declaration and explicit blocking reasons. Values not
+exposed by MOTOR_STATUS are identified as such; this view does not write controller
+configuration. Disconnected status is unknown; displayed controller reports are
+last readings, never proof of physical output state.
+With GPTimer-capable firmware, **Authorize future tests** enables confirmation
+prompts on the existing A/B +/- and Magnet ON controls. Each motor prompt defaults
+to 16 pulses, 100 start STEP/s, 200 maximum STEP/s and 200 STEP/s². Profiles are
+bounded to 10000 STEP/s and 32768 pulses with a nominal slow-start budget below
+29 s; the unchanged firmware 30 s watchdog remains authoritative. The teammate's
+6000/12000/4800 reference is preserved, but 12000 STEP/s is rejected. Confirm actual
+1/16 wiring, approved phase current/supply, clearance and cutoff for each test.
+Magnet ON is a 1..1000 ms pulse (100 ms default); Magnet OFF uses STOP ALL. Opening
+or authorizing never energizes hardware. Cartesian/reference/square/transfer and
+normal automatic gameplay remain disabled. Old firmware keeps actuator controls
+disabled explicitly.
+
+After a completed independent jog, open **Calibration / config** and tap the text
+to enter signed X/Y mm, confirm standard CoreXY geometry and save a measured
+candidate. Completed emitted pulses divided by `abs(dX)+abs(dY)` gives the standard
+CoreXY scale; arbitrary Cartesian movement must not use this formula. Repeat both
+directions to compare backlash and direction mapping. Records persist atomically
+in `motor_calibration.json` beside the existing player database, with profiles,
+units, mapping observations and verification status; no schema/game record is
+changed. Saving never applies controller settings or enables automated movement.
 
 STOP and exit use the existing priority STOP worker and check safe outputs.
+Leaving a view-only page without diagnostic ownership sends no diagnostic STOP.
 Unknown or failed shutdown retains ownership until a safe stop is verified;
 use Sensor Test to reconnect/reset faults, then reopen the motor page and retry
 STOP. Never infer physical safety from an unknown/disconnected state. The

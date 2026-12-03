@@ -105,13 +105,23 @@ always returns actuation_ready=False. It neither plans paths nor enables motion.
 ## Motor & Magnet Test isolation
 
 The page uses UiCore's existing serial connection and ordinary/priority STOP
-executors. Opening checks safe STATUS and reads MOTOR_STATUS; it never ARMs,
+executors. Page navigation and calibration/configuration viewing are available
+offline and without completed calibration. When safe session prerequisites hold,
+opening checks safe STATUS and reads MOTOR_STATUS; it never ARMs,
 enables, moves or energizes a magnet. Missing calibration/status is explicit.
-All actuator/reference/square/transfer controls remain disabled. Authorization
-records intent only, cannot certify hardware and cannot bypass backend rejection.
+GPTimer diagnostic capability enables per-request confirmation prompts for bounded
+independent A/B pulses and a short magnet pulse before Cartesian calibration.
+The timer owner and legacy CoreXY owner are mutually exclusive; normal GOTO/MOVE
+remain PATH_UNVERIFIED. Reference/square/transfer controls remain disabled.
+Authorization records intent only; each execution still requires explicit current,
+mode, clearance and cutoff confirmation. See the UI README for numeric bounds.
 
-Active/paused games, motion/stopping, LED ownership and unresolved faults block
-entry. Ownership blocks gameplay prepare/start/resume/commit and LED diagnostics.
+Active/paused games, disconnection, motion/stopping, USB activity, LED ownership
+and unresolved faults block hardware session acquisition/status refresh, rather
+than page entry. In those conditions the page is view-only with explicit reasons.
+Calibration/configuration viewing reports declarations only; numeric values not
+exposed by MOTOR_STATUS are identified as unavailable from that interface.
+Ownership blocks gameplay prepare/start/resume/commit and LED diagnostics.
 No diagnostic call mutates accepted game state or writes records. STOP/exit uses
 the priority worker even if ordinary reads wait. Failed/unknown shutdown retains
 blocked ownership; reconnect/reset faults through Sensor Test, reopen the page

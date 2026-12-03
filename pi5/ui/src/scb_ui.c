@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <math.h>
 
 #define BG 0xF8F7F3
 #define PAPER 0xFFFFFF
@@ -26,6 +28,8 @@ typedef enum {
     A_RESET_FAULT, A_EXECUTE_COMPUTER, A_AUTOMATED_MOVEMENT, A_ROTATE_DIAGNOSTICS, A_QUIT,
     A_LED_OPEN, A_LED_START, A_LED_PAUSE, A_LED_RESUME, A_LED_STOP, A_LED_RESTART,
     A_LED_COLOR, A_LED_SQUARE, A_LED_CLEAR, A_LED_PATTERN, A_MOTOR_OPEN, A_MOTOR_STOP, A_MOTOR_AUTHORIZE,
+    A_MOTOR_STATUS, A_MOTOR_DETAILS,
+    A_MOTOR_RUN, A_MOTOR_FORM,
     A_POSITION_KIND, A_CUSTOM_PIECE, A_CUSTOM_SQUARE, A_CUSTOM_CLEAR, A_CUSTOM_STANDARD,
     A_CUSTOM_TURN, A_CUSTOM_VALIDATE, A_PRESET_LOAD, A_FEN_APPLY, A_ADVANCED_APPLY, A_CUSTOM_CASTLE, A_CUSTOM_PAGE,
     A_PRESET_SAVE, A_PRESET_SECTION, A_PRESET_RENAME, A_PRESET_DELETE, A_PRESET_SUBMIT, A_PRESET_CANCEL
@@ -1240,10 +1244,27 @@ static void click(lv_event_t *event) {
             scb_ui_show(UI_DIAGNOSTICS);
             break;
         case A_MOTOR_OPEN:
-            if(state_flag("$.motor_diagnostics.owned")) { scb_ui_show(UI_MOTOR_TEST); break; }
-            if(command("{\"cmd\":\"motor_diag_enter\"}")) scb_ui_show(UI_MOTOR_TEST);
+            /* Navigation never grants diagnostic ownership or actuation rights. */
+            motor_details_open = false;
+            if(!state_flag("$.motor_diagnostics.owned") && !motor_read_block_reason())
+                command("{\"cmd\":\"motor_diag_enter\"}");
+            scb_ui_show(UI_MOTOR_TEST);
             break;
-        case A_MOTOR_STOP: command("{\"cmd\":\"motor_diag_stop\"}"); break;
+        case A_MOTOR_STATUS:
+            if(!motor_read_block_reason())
+                command(state_flag("$.motor_diagnostics.owned") ?
+                        "{\"cmd\":\"motor_diag_refresh\"}" : "{\"cmd\":\"motor_diag_enter\"}");
+            break;
+        case A_MOTOR_DETAILS:
+            motor_details_open = !motor_details_open;
+            scb_ui_show(UI_MOTOR_TEST);
+            break;
+        case A_MOTOR_STOP:
+            command("{\"cmd\":\"motor_diag_stop\"}");
+            if(motor_form.panel) scb_ui_show(UI_MOTOR_TEST);
+            break;
+        case A_MOTOR_RUN: motor_prompt((int)hit.value); break;
+        case A_MOTOR_FORM: motor_form_action(hit.value!=0); break;
         case A_MOTOR_AUTHORIZE:
             command("{\"cmd\":\"motor_diag_authorize\",\"enabled\":%s}", state_flag("$.motor_diagnostics.authorized") ? "false" : "true");
             break;
@@ -1320,7 +1341,8 @@ static void click(lv_event_t *event) {
 void scb_ui_show(UiScreen screen) {
     /* 页面编号相当于路由，决定调用哪个页面创建函数。 */
     if(current == UI_MOTOR_TEST && screen != current) {
-        if(motor_pending_screen < 0) command("{\"cmd\":\"motor_diag_exit\"}");
+        if(motor_pending_screen < 0 && state_flag("$.motor_diagnostics.owned"))
+            command("{\"cmd\":\"motor_diag_exit\"}");
         char phase[24]; ui_json_text(&bridge, bridge.state, "$.motor_diagnostics.phase", phase, sizeof(phase));
         if(state_flag("$.motor_diagnostics.owned") && service_online() && strcmp(phase,"error")) {
             motor_pending_screen = (int)screen;
@@ -1348,6 +1370,7 @@ void scb_ui_show(UiScreen screen) {
     position.preset_pending=false;
     position.preset_error=position.preset_submit=position.preset_cancel=NULL;
     motor_summary = motor_message = motor_authorize = motor_stop = NULL;
+    motor_form.panel=NULL;
     current = screen;
     if(entering_presets) preset_request_list();
     switch(screen) {
@@ -1533,9 +1556,87 @@ static bool label_bounds(lv_obj_t *parent) {
     }
     return true;
 }
+static bool motor_navigation_test(void) {
+    /* Native widgets with synthetic state only: never connect/drive hardware. */
+    char saved_state[sizeof(bridge.state)], saved_error[sizeof(bridge.error)];
+    char saved_notice[sizeof(local_notice)];
+    memcpy(saved_state,bridge.state,sizeof(saved_state));
+    memcpy(saved_error,bridge.error,sizeof(saved_error));
+    memcpy(saved_notice,local_notice,sizeof(saved_notice));
+    bool saved_connected=bridge.connected, saved_disabled=bridge.disabled;
+    uint32_t saved_last_state=bridge.last_state;
+    size_t saved_outgoing=bridge.outgoing_size;
+    const char *states[]={
+        "{}", /* Service offline. */
+        "{\"board_connected\":false}",
+        "{\"board_connected\":true,\"active\":true}",
+        "{\"board_connected\":true,\"paused\":true}",
+        "{\"board_connected\":true,\"motion_busy\":true}",
+        "{\"board_connected\":true,\"motion_active\":true}",
+        "{\"board_connected\":true,\"led_diagnostics\":{\"owned\":true}}",
+        "{\"board_connected\":true,\"fault\":\"LIMIT\"}",
+        "{\"board_connected\":true,\"usb_busy\":true}",
+        "{\"board_connected\":true,\"motor_diagnostics\":{\"phase\":\"closed\",\"status\":{\"config\":\"0\"}}}"
+    };
+    bridge.disabled=true; /* Prevent all IPC polling; inspect queued JSON only. */
+    for(unsigned i=0;i<sizeof(states)/sizeof(states[0]);++i) {
+        bridge.connected=i!=0; bridge.last_state=lv_tick_get();
+        snprintf(bridge.state,sizeof(bridge.state),"%s",states[i]);
+        scb_ui_show(UI_BOARD_TEST); refresh_live();
+        bool entry_found=false;
+        for(unsigned h=0;h<hit_count;++h) if(!strcmp(hits[h].id,"motor-test")) {
+            entry_found=true;
+            if(lv_obj_has_state(hits[h].obj,LV_STATE_DISABLED)) return false;
+        }
+        if(!entry_found || !press("motor-test") || current!=UI_MOTOR_TEST) return false;
+        refresh_live();
+        if(lv_obj_has_state(motor_read,LV_STATE_DISABLED) != (i!=9)) return false;
+        if(!lv_obj_has_state(motor_stop,LV_STATE_DISABLED) ||
+           !lv_obj_has_state(motor_authorize,LV_STATE_DISABLED)) return false;
+        unsigned controls=0;
+        for(unsigned h=0;h<hit_count;++h) if(!strcmp(hits[h].id,"motor-unavailable")) {
+            ++controls;
+            if(!lv_obj_has_state(hits[h].obj,LV_STATE_DISABLED)) return false;
+        }
+        if(controls!=10 || !lv_label_get_text(motor_message)[0] || !label_bounds(root())) return false;
+        if(!press("motor-details") || !motor_details || current!=UI_MOTOR_TEST) return false;
+        refresh_live();
+        if(!strstr(lv_label_get_text(motor_details),"not read") || !label_bounds(root())) return false;
+        if(!press("motor-details") || motor_details_open) return false;
+        if(i==9) {
+            const char *expected="{\"cmd\":\"motor_diag_enter\"}\n";
+            if(bridge.outgoing_size-saved_outgoing!=strlen(expected) ||
+               memcmp(bridge.outgoing+saved_outgoing,expected,strlen(expected))) return false;
+        } else if(bridge.outgoing_size!=saved_outgoing) return false;
+    }
+    bridge.outgoing_size=saved_outgoing;
+    snprintf(bridge.state,sizeof(bridge.state),"{\"board_connected\":true,\"motor_diagnostics\":{\"owned\":true,\"phase\":\"idle\",\"authorized\":true,\"confirmation_available\":true,\"status\":{\"config\":\"0\",\"test\":\"1\"},\"last_run\":{\"completed\":true}}}");
+    bridge.last_state=lv_tick_get();scb_ui_show(UI_MOTOR_TEST);
+    motor_prompt(0);
+    if(!motor_form.panel || strcmp(lv_textarea_get_text(motor_form.input[0]),"16") || !label_bounds(root())) return false;
+    motor_form_action(false);
+    if(bridge.outgoing_size!=saved_outgoing || motor_form.panel) return false;
+    motor_prompt(4);
+    if(!motor_form.panel || strcmp(lv_textarea_get_text(motor_form.input[0]),"100") || !label_bounds(root())) return false;
+    motor_form_action(false);
+    if(!press("motor-details") || !motor_details) return false;
+    lv_obj_send_event(motor_details,LV_EVENT_CLICKED,NULL);
+    if(!motor_form.panel || !label_bounds(root())) return false;
+    motor_form_action(false);
+    if(bridge.outgoing_size!=saved_outgoing) return false;
+    bridge.connected=saved_connected; bridge.disabled=saved_disabled;
+    bridge.last_state=saved_last_state;
+    memcpy(bridge.state,saved_state,sizeof(saved_state));
+    memcpy(bridge.error,saved_error,sizeof(saved_error));
+    memcpy(local_notice,saved_notice,sizeof(saved_notice));
+    motor_details_open=false;
+    scb_ui_show(UI_HOME);
+    return true;
+}
 bool scb_ui_smoke_test(void) {
     /* The host supplies an isolated temporary database for this test. */
     if(!data_ok || player_count || selected.id) return false;
+    if(!motor_navigation_test()) return false;
     if(!press("diagnostics") || current != UI_BOARD_TEST || !press("sensor-test") || current != UI_DIAGNOSTICS || config.diagnostic_rotation != 3) return false;
     const int corners[4][4] = {{56,63,0,7}, {56,63,0,7}, {56,63,0,7}, {56,63,0,7}};
     for(int turn = 0; turn < 4; ++turn) {

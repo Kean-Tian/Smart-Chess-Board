@@ -6,6 +6,7 @@
 #include "scb/sensor_matrix.h"
 #include "scb/led_grid.h"
 #include "scb/motor_control.h"
+#include "motor_test.h"
 
 #define SCB_LINE_CAPACITY 128U
 typedef struct {
@@ -19,6 +20,9 @@ typedef struct {
     bool (*show_leds)(void *, const ScbLedGrid *);
     void (*emit)(void *, const char *line); /* Whole newline-terminated frames. */
     bool (*stats)(void *, ScbPlatformStats *); /* Optional, platform measurements. */
+    bool (*test_start)(void *, const ScbTestPlan *);
+    bool (*test_stop)(void *);
+    bool (*test_state)(void *, ScbTestState *);
 } ScbIo;
 
 typedef struct {
@@ -38,7 +42,9 @@ typedef struct {
     int64_t frame_started_at, last_frame_at, debounce_started_at;
     unsigned scan_frames, frame_us, max_frame_us, scan_misses, debounce_us;
     bool armed, moving, magnet;
-    ScbMotor motor; /* Sole owner of STEP/DIR/ENABLE; no legacy pulse engine. */
+    bool test_motion; /* Exclusive timer owner; normal CoreXY tick is suspended. */
+    int64_t magnet_pulse_until;
+    ScbMotor motor; /* Calibrated owner; test_motion exclusively selects GPTimer instead. */
     ScbMotorConfig motor_config;
     unsigned calibration_fields, microsteps;
     double square_pitch[2], square_offset[2]; /* Raw MCU square frame -> mechanical mm. */

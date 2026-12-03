@@ -81,7 +81,20 @@ The native UI uses correlated SNAPSHOT after DONE, rather than a cached BOARD fr
 
 ## Timing and Fault Handling
 
-The Python client sends PING every 0.5 s. The MCU disables actuators after 2 s without PING while armed or active. Magnet ON is limited to 5 s and motion to 30 s. Repeated ON does not extend continuous energization. The default step schedule is approximately 100 steps/s per active axis, X then Y; delays reduce rate without catch-up bursts. LED output failure also shuts down actuators.
+The isolated GPTimer diagnostic extension advertises `test=1` in MOTOR_STATUS.
+`MTEST_STATUS` reports availability/enabled/busy/failure and the 10000 STEP/s cap;
+`MTEST_AXIS A` or `B` reports requested/issued/remaining pulses, signed direction,
+current SPS and busy state. `MOTOR_TEST a b start_sps max_sps accel_sps2 0 CONFIRM16`
+requires ARM, idle motors/magnet and explicit operator-confirmed 1/16 configuration.
+It accepts signed counts up to 32768, maximum 10000 STEP/s, acceleration 1..1000000
+STEP/s² and a nominal slow-start budget below 29 s. The reserved argument is 0.
+It returns ACK, then the existing DONE MOTION/ERR lifecycle. Independent tests need
+no geometric calibration; no emitted count certifies physical displacement.
+`MAGNET_PULSE ms CONFIRM` requires ARM and idle outputs, accepts 1..1000 ms,
+ACKs immediately and automatically safe-offs/disarms on completion; poll STATUS.
+STOP remains priority safe-off; GOTO/MOVE stay PATH_UNVERIFIED and HOME disabled.
+
+The Python client sends PING every 0.5 s. The MCU disables actuators after 2 s without PING while armed or active. Magnet ON is limited to 5 s and motion to 30 s. Repeated ON does not extend continuous energization. The old 100 STEP/s X-then-Y schedule is historical; the existing polled CoreXY component caps events at 500/s with 1 ms polling. The isolated diagnostic GPTimers support up to 10000 STEP/s per motor, without raising the control-task rate or watchdogs. Delays stretch pulses without catch-up bursts. LED output failure also shuts down actuators.
 
 A 1 ms control task schedules nominal 10 ms complete-board frames with 1 ms row settling and two matching frames for debounce. The S3 control task is pinned to core1 at priority10; serial and LED workers are priorities4/3. RMT uses interrupt refilling without DMA. LED ACK means queued, not illuminated. PLATFORM does not measure optical latency. See [specification alignment](Specification_Alignment.md).
 

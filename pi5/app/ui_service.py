@@ -25,6 +25,7 @@ from ui_game import GameSession
 from ui_hardware import execute_motion, reset_fault, stopped_status, fresh_snapshot
 from led_diagnostics import LedDiagnostics
 from motor_diagnostics import MotorDiagnostics
+from motor_calibration import MotorCalibration
 from setup_leds import SetupLeds, placement_colors
 from position_presets import PRESETS, validate_position
 from user_position_presets import UserPositionPresets
@@ -67,7 +68,8 @@ class UiCore:
         self.led_diagnostics = LedDiagnostics(self.led_io, now)
         self.stop_io = ThreadPoolExecutor(max_workers=1, thread_name_prefix="scb-stop")
         self.stop_job = None
-        self.motor_diagnostics = MotorDiagnostics(self.io, self.stop_io)
+        self.motor_diagnostics = MotorDiagnostics(self.io, self.stop_io,self.motion_io,
+            MotorCalibration(store.path.parent / 'motor_calibration.json'))
         self.motion_job = self.led_job = None
         self.motion_cancel = threading.Event()
         self.motion_context = None
@@ -374,6 +376,7 @@ class UiCore:
         return None
 
     def handle_motor_diagnostic(self, request):
+        self.notice = ""
         cmd = request.get("cmd")
         diagnostic = self.motor_diagnostics
         if cmd in {"motor_diag_stop", "motor_diag_exit"}:
@@ -390,6 +393,16 @@ class UiCore:
             diagnostic.enter(self.link)
         elif cmd == "motor_diag_authorize":
             diagnostic.authorize(request.get("enabled"))
+        elif cmd == "motor_diag_refresh":
+            if self.job:
+                raise ValueError("Wait for board I/O to finish")
+            diagnostic.refresh()
+        elif cmd == "motor_diag_run":
+            if self.job:
+                raise ValueError("Wait for board I/O to finish")
+            diagnostic.run(request)
+        elif cmd == "motor_diag_measure":
+            diagnostic.save_measurement(request)
         else:
             if not diagnostic.owned or not diagnostic.authorized:
                 raise ValueError("Explicit operator authorization is required")
@@ -430,7 +443,8 @@ class UiCore:
 
     def poll_board(self, diagnostics=False):
         # 只请求对局需要的整盘数据和状态；MCU 持续独立扫描。
-        result = {"owned_motion": self.session.motion_active}
+        result = {"owned_motion": self.session.motion_active or
+                  (self.motor_diagnostics.owned and self.motor_diagnostics.phase=='running')}
         started = time.monotonic()
         try:
             self.link.request("SCAN", timeout=0.6)

@@ -3,12 +3,14 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <limits.h>
 
 typedef struct {
     bool pins[SCB_GPIO_COUNT], board[64], fail_pulse;
     unsigned x_pulses, y_pulses, renders;
     char output[65536];
     size_t used;
+    ScbTestMotor diagnostic;
 } Fake;
 static bool write_pin(void *v, unsigned pin, bool high) {
     Fake *f = v; assert(pin < SCB_GPIO_COUNT);
@@ -372,7 +374,56 @@ static void test_fresh_snapshot_fault_latch_and_guidance(void) {
     cmd(&c, "IDLE\n", 60006);
     assert(!c.motor.referenced && !c.armed && !c.magnet);
 }
+static void pulse_delay(unsigned us) { assert(us==2); }
+static bool test_start(void *ctx,const ScbTestPlan *p) { return scb_test_start(&((Fake *)ctx)->diagnostic,p); }
+static bool test_stop(void *ctx) { return scb_test_stop(&((Fake *)ctx)->diagnostic); }
+static bool test_state(void *ctx,ScbTestState *s) { *s=((Fake *)ctx)->diagnostic.state; return true; }
+static void timer_init(ScbCore *c,Fake *f) {
+    init(c,f);
+    f->diagnostic=(ScbTestMotor){.ctx=f,.write=write_pin,.delay=pulse_delay,
+        .step={SCB_PIN_X_STEP,SCB_PIN_Y_STEP},.dir={SCB_PIN_X_DIR,SCB_PIN_Y_DIR},
+        .enable=SCB_PIN_MOTOR_EN,.magnet=SCB_PIN_MAGNET};
+    c->io.test_start=test_start;c->io.test_stop=test_stop;c->io.test_state=test_state;
+}
+static void test_timer_diagnostics(void) {
+    for(unsigned axis=0;axis<2;++axis) for(int direction=-1;direction<=1;direction+=2) {
+        ScbCore c;Fake f;timer_init(&c,&f);char command[128];
+        snprintf(command,sizeof(command),"PING\nARM\n@88 MOTOR_TEST %d %d 100 200 200 0 CONFIRM16\n",axis ? 0 : direction*16,axis ? direction*16 : 0);
+        cmd(&c,command,2);assert(c.test_motion && c.moving && !c.motor.enabled);
+        for(unsigned n=0;n<16;++n) (void)scb_test_alarm(&f.diagnostic,axis);
+        assert(f.x_pulses==(axis ? 0U : 16U));assert(f.y_pulses==(axis ? 16U : 0U));
+        assert(f.diagnostic.state.position[axis]==direction*16);
+        scb_core_tick(&c,300000);contains(&f,"DONE 88 MOTION");
+        assert(!c.moving && f.pins[SCB_PIN_MOTOR_EN] && !f.pins[SCB_PIN_MAGNET]);
+        cmd(&c,"@89 MTEST_AXIS A\nMTEST_STATUS\n",300001);contains(&f,"available=1");
+    }
+    ScbCore c;Fake f;timer_init(&c,&f);
+    ScbTestPlan p={.steps={16,-11},.start=6000,.maximum=10000,.acceleration=4800};
+    assert(scb_test_valid(&p));assert(scb_test_start(&f.diagnostic,&p));
+    for(unsigned n=0;n<16;++n) { (void)scb_test_alarm(&f.diagnostic,0);(void)scb_test_alarm(&f.diagnostic,1); }
+    assert(f.x_pulses==16 && f.y_pulses==11); assert(scb_test_stop(&f.diagnostic));
+    p.maximum=12000;assert(!scb_test_valid(&p));p.maximum=10000;
+    p.steps[0]=INT_MIN;assert(!scb_test_valid(&p));p.steps[0]=32769;assert(!scb_test_valid(&p));
+    p.steps[0]=32768;p.start=1;assert(!scb_test_valid(&p));
+    p=(ScbTestPlan){.steps={100,100},.start=100,.maximum=10000,.acceleration=1000000};
+    for(unsigned n=0;n<100;++n) assert(scb_test_speed(&p,n,100-n)<=10000);
+    timer_init(&c,&f);cmd(&c,"PING\nARM\n@90 MOTOR_TEST 16 0 100 200 200 0 CONFIRM16\n",2);
+    for(int i=0;i<3;++i) (void)scb_test_alarm(&f.diagnostic,0);
+    cmd(&c,"@91 STOP\n",1000);contains(&f,"ERR 90 STOPPED");
+    (void)scb_test_alarm(&f.diagnostic,0);assert(f.x_pulses==3 && f.pins[SCB_PIN_MOTOR_EN]);
+    timer_init(&c,&f);cmd(&c,"PING\nARM\nMOTOR_TEST 16 16 100 200 200 0 CONFIRM16\n",2);
+    f.fail_pulse=true;(void)scb_test_alarm(&f.diagnostic,0);scb_core_tick(&c,1000);
+    assert(!strcmp(c.fault,"MOTOR_TIMER") && !f.diagnostic.state.busy[1]);
+    timer_init(&c,&f);cmd(&c,"PING\nARM\nMOTOR_TEST 1000 0 100 200 200 0 CONFIRM16\n",2);
+    c.last_ping=30000002;scb_core_tick(&c,30000002);assert(!strcmp(c.fault,"MOTION_TIMEOUT"));
+    timer_init(&c,&f);cmd(&c,"PING\nARM\nMOTOR_TEST 1000 0 100 200 200 0 CONFIRM16\n",2);
+    scb_core_tick(&c,2000002);assert(!strcmp(c.fault,"LINK_TIMEOUT"));
+    timer_init(&c,&f);cmd(&c,"PING\nARM\n@92 MAGNET_PULSE 100 CONFIRM\n",2);
+    assert(c.magnet);scb_core_tick(&c,99002);assert(c.magnet);
+    scb_core_tick(&c,100002);assert(!c.magnet && !c.armed && f.pins[SCB_PIN_MOTOR_EN]);
+}
 int main(void) {
+    test_timer_diagnostics();
     test_board(); test_scan_covers_all_64_squares();
     test_sensor_traces_use_the_accepted_frame();
     test_protocol(); test_live_inputs_do_not_drive_sensor_outputs();

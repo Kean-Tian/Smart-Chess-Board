@@ -118,9 +118,16 @@ fresh safe alignment; never accept a game move from diagnostic DONE.
 
 ## Native page and deferred automatic transport
 
-The new page reads STATUS/MOTOR_STATUS only, records consent and provides priority
-STOP/exit. All actuator, reference and transfer controls remain disabled even after
-consent. Entry excludes games, motion, LED ownership and faults. Unknown shutdown
+The page is accessible offline/uncalibrated with a read-only calibration/config
+view. When safe session conditions hold it reads STATUS/MOTOR_STATUS only,
+records consent and provides priority STOP/exit. GPTimer-capable firmware supports
+small independent A/B tests and 1..1000 ms magnet pulses through explicit parameter/
+safety confirmation dialogs. Reference, Cartesian and transfer controls remain
+disabled. Measure signed X/Y after each independent jog, then tap Calibration /
+config text to confirm/save a candidate; repeat reverse trials for gearbox backlash.
+Hardware session acquisition
+and refresh exclude games, motion, LED ownership, USB activity and faults; these
+conditions do not block page navigation. Unknown shutdown
 retains ownership; reconnect/reset in Sensor Test, reopen and retry STOP.
 
 Automatic readiness remains closed. A future complete transfer needs magnet-OFF
