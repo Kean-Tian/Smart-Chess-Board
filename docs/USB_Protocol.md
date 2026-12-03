@@ -131,7 +131,7 @@ Motion-time occupancy is telemetry, not a human move; the move baseline is re-es
 
 `pi5/app/scb_link.py` owns the serial reader, request matching, event queue and heartbeat. Its terminal drains events while waiting for keyboard input; no Enter key is required to show sensor changes. Request timeout sends STOP and raises an error without retrying motion. `quit`/Ctrl-C closes the client and sends STOP. This does not mute firmware scanning; close the terminal to stop its display, and remove power to stop all MCU activity.
 
-`pi5/app/board_game.py` handles rules and physical synchronization. Board mode can indicate computer moves through external LEDs and asks for manual execution; it does not automatically ARM or move motors. Promotions or ambiguous changes can use `commit <uci>` with matching occupancy. Motor path planning, automatic captures and homing are not implemented.
+`pi5/app/ui_service.py` coordinates the touchscreen and MCU connection; `ui_game.py` validates moves and physical occupancy before advancing the game. `board_game.py` supplies shared board helpers only. Resolve ambiguous moves and required piece replacement through the UI confirmation controls; the retired terminal-game command loop is no longer available.
 
 ## Initial Sensor Test
 

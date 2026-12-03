@@ -1,4 +1,4 @@
-/* Adapted from tests/motor test code/stepper.c: same integer trapezoid,
+/* Adapted from the retired S2 prototype stepper.c (preserved in Git history): same integer trapezoid,
  * relative signed pulses and one-alarm/one-pulse algorithm. No wait/repeat loop. */
 #include "motor_test.h"
 #include <limits.h>

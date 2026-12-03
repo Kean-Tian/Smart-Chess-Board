@@ -11,8 +11,6 @@ PI_ROOT = Path(__file__).resolve().parents[2]
 LIBRARY_NAME = "libscb_rules.dylib" if sys.platform == "darwin" else "libscb_rules.so"
 LIBRARY_CANDIDATES = [PI_ROOT / "build" / "lib" / LIBRARY_NAME,
                       PI_ROOT.parent / "build" / "lib" / LIBRARY_NAME]
-if sys.platform == "darwin":
-    LIBRARY_CANDIDATES.append(PI_ROOT.parent / "tools" / "mac_test" / "binaries" / LIBRARY_NAME)
 DEFAULT_LIBRARY = next((p for p in LIBRARY_CANDIDATES if p.is_file()), LIBRARY_CANDIDATES[0])
 LIBRARY = Path(os.environ.get("SCB_RULES_LIBRARY", str(DEFAULT_LIBRARY)))
 

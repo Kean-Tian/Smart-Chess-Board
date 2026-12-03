@@ -17,9 +17,7 @@ git lfs pull
 |---|---|
 | Modify Pi 5 features or choose a chess opponent | [pi5/](pi5/README.md) |
 | Modify ESP32-S3 firmware or GPIO settings, or flash the firmware | [esp32/](esp32/README.md) |
-| Play on the current Mac | Double-click `SCB_Computer_Test.command` |
-| Validate the software on the current Mac | `sh SCB_Computer_Test.command --check-only` |
-| View PCB schematics and the KiCad project | [hardware/](hardware/README.md) |
+| View current PCB connection evidence | [hardware/](hardware/README.md) |
 | Check GPIO and ribbon-cable mappings | [Connection map](docs/PCB_Connection_Map.md) |
 | Check Pi–MCU commands and messages | [USB protocol](docs/USB_Protocol.md) |
 | Run the Pi 5 touchscreen UI and SQLite player manager | [Touch UI](pi5/ui/README.md) |
@@ -31,7 +29,7 @@ git lfs pull
 SCB/
 ├── pi5/                       Pi 5 application, rules, Stockfish, dependencies, and tests
 │   ├── app/                   Python applications and USB client
-│   ├── rules/                 C/C++ rules interface, Python wrapper, and console
+│   ├── rules/                 C/C++ rules interface, Python wrapper
 │   ├── engines/stockfish/     Official ARM64 engine, source code, and license
 │   ├── vendor/                libchess and offline Python wheels
 │   ├── tests/
@@ -42,59 +40,30 @@ SCB/
 │   ├── components/board_logic/  Debouncing, move events, and LED square mapping
 │   ├── tests/                 Control-logic tests without hardware
 │   └── release/               Compiled firmware and flash-address manifest
-├── hardware/                  PCB PDFs and the existing KiCad connector project
+├── hardware/                  Current PCB GPIO, connector and LED mapping evidence
 ├── docs/                      Interfaces, wiring, and validation records
-├── tools/mac_test/            Mac test tools and Mac-specific binaries
-├── SCB_Computer_Test.command  Test / chess entry point for the current Mac
 └── CMakeLists.txt             Unified host build and test entry point
 ```
 
-On the Mac, open Terminal, change to this directory, and run:
+## Run the Touchscreen Application
+
+On the Raspberry Pi desktop, run from the project root:
 
 ```sh
-sh SCB_Computer_Test.command
+sh pi5/ui/setup.sh
+sh pi5/start.sh ui
+sh pi5/ui/install_desktop_shortcut.sh
 ```
 
-Normal startup runs the software checks silently, then opens the opponent menu. Failed checks are displayed and prevent startup. Full output is saved in `tools/mac_test/latest_check.log`.
+The touchscreen is the gameplay entry point. PvP and local Stockfish PvC work without Internet. With coaching uses online OpenRouter advice and independent player settings. The retired Mac launcher, keyboard-game menu and standalone rules console have been removed.
 
-The menu is:
-
-```text
-1. Local Mode - Play with Stockfish
-2. AI Mode
-   1. Play with AI (OpenRouter)
-   2. AI Coaching (two players)
-0. Quit
-```
-
-Local Mode runs offline. AI Mode uses `OPENROUTER_API_KEY` and optionally
-`OPENROUTER_MODEL` (default: `openrouter/free`). AI Mode loads the saved key from
-`pi5/.openrouter-key`. On first use, paste your key at the hidden prompt; it is
-remembered locally with owner-only permissions and excluded from Git. To replace
-it, run `sh SCB_Computer_Test.command --set-api-key`. An `OPENROUTER_API_KEY`
-environment variable overrides the saved key. Enter moves such as `e2e4`, or
-`quit` to exit.
-
-**AI Coaching** is a two-human game. White and Black each choose `on` or `off`.
-On an enabled player's turn, including the opening turn, OpenRouter recommends
-a legal move with one short English sentence (at most 20 words). After each accepted human move,
-the next player's setting controls the next hint. Players enter their own moves;
-recommendations never update the board. Both OFF needs no API key or network.
-During play use `coach white on/off`, `coach black on/off`, `coach` (settings),
-or `hint` (retry on an enabled turn). An unavailable hint does not end the game.
-
-You can also run `python3 scripts/play_ai.py` to open the same menu. On the Mac,
-the program can use the bundled rules library and engine. On the Pi, run setup
-first; `SCB_RULES_LIBRARY` can select a specific compiled rules library.
-
-To skip the menu, pass `--opponent local` or `--opponent openrouter` to the Mac
-entry point. To start coaching directly, use
-`sh SCB_Computer_Test.command --coaching --coach-white off --coach-black on`.
-For ten automated test suites and real local-engine checks:
+To save or replace the private coaching key on the Pi:
 
 ```sh
-sh SCB_Computer_Test.command --check-only
+sh pi5/start.sh --set-api-key
 ```
+
+Input is hidden and the existing `pi5/.openrouter-key` file is reused with owner-only permissions. `OPENROUTER_API_KEY` overrides the saved key; `OPENROUTER_MODEL` selects the online model. Players, game history and calibration data are not removed by this cleanup. See the [Pi guide](pi5/README.md) for setup and [UI guide](pi5/ui/README.md) for controls.
 
 ## All Host Tests
 
@@ -114,10 +83,10 @@ The current target is SCB Master PCB V3, bare ESP32-S3 with external 16 MB Flash
 
 The V3 schematic and PCB agree: X STEP=35/DIR=34 and Y STEP=37/DIR=36. The obsolete V2 motor-routing option has been removed. GPIO46 drives D6 HIGH after application startup for the requested PCB test; reset/boot strapping levels are not controlled by the application. Physical actuator accuracy remains unverified.
 
-Stockfish games do not require a network connection or an API key. OpenRouter games require an Internet connection and API credentials; automated cloud tests use simulated responses. Motion support remains at the bench-control stage, without automatic homing, obstacle avoidance, or complete capture-piece handling.
+Stockfish games do not require a network connection or an API key. Online coaching requires an Internet connection and API credentials; automated cloud tests use simulated responses. Motion support remains at the bench-control stage, without automatic homing, obstacle avoidance, or complete capture-piece handling.
 
 Third-party source code and licenses are kept under `engines/` and `vendor/` in the Pi directory for offline operation and rebuilding.
-The old Pi direct-GPIO program and duplicate source files have been removed. The OpenRouter opponent is integrated alongside Stockfish in the current application. A complete pre-cleanup copy is stored outside the project.
+The old Pi direct-GPIO program and duplicate source files have been removed. Online coaching is integrated into the touchscreen application. A complete pre-cleanup copy is stored outside the project.
 
 ## Software Specification Targets
 

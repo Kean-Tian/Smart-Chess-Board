@@ -1,5 +1,9 @@
 """Private local key storage, excluded from Git."""
+import argparse
+import getpass
 import os
+import sys
+import warnings
 from pathlib import Path
 import tempfile
 
@@ -35,3 +39,32 @@ def save_api_key(value):
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Set the private API key used by touchscreen AI coaching")
+    parser.add_argument("--set-api-key", action="store_true", help="Save or replace the local OpenRouter key")
+    args = parser.parse_args(argv)
+    if not args.set_api_key:
+        parser.print_help()
+        return 2
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            key = getpass.getpass("OpenRouter API Key (hidden): ")
+        save_api_key(key)
+    except (EOFError, KeyboardInterrupt):
+        print("API key setup cancelled.", file=sys.stderr)
+        return 1
+    except getpass.GetPassWarning:
+        print("Cannot hide key input. Use a Pi Terminal or an SSH session with a terminal.", file=sys.stderr)
+        return 1
+    except OpenRouterError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print("OpenRouter key saved locally for touchscreen coaching.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

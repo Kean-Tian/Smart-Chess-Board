@@ -18,6 +18,15 @@ if [ ! -x .venv/bin/python ]; then
         python3 -m venv .venv
     fi
 fi
+# Remove known retired code when updating an existing Pi without rsync --delete.
+# Application data and private keys are outside this explicit removal list.
+for task_old in app/play.py app/play_stockfish.py app/coaching.py app/opponents.py \
+    app/move_guidance.py app/led_hint_demo.py rules/src/console.c \
+    tests/board_game_tests.py tests/stockfish_board_tests.py tests/play_mode_tests.py \
+    tests/coaching_tests.py ui/tools/make_preview.py build/bin/scb_console; do
+    rm -f "$task_root/$task_old"
+done
+rm -rf "$task_root/ui/preview"
 .venv/bin/python -m pip install --no-index --find-links vendor/python-wheels -r requirements.txt
 chmod +x engines/stockfish/stockfish-linux-arm64-universal
 .venv/bin/python app/verify_stockfish.py
@@ -26,4 +35,4 @@ cmake --build build -j 2
 ctest --test-dir build --output-on-failure
 mkdir -p runtime
 .venv/bin/python app/stockfish_engine.py --self-test --report runtime/Stockfish_Runtime.json
-echo "Setup verified on this Pi. Start console play with: sh start.sh"
+echo "Setup verified on this Pi. Start the touchscreen with: sh start.sh ui"

@@ -30,14 +30,12 @@ def resolve_engine(executable=None):
         candidate = Path(explicit).expanduser().resolve()
     elif platform.system() == "Linux" and platform.machine().lower() in {"aarch64", "arm64"}:
         candidate = BUNDLED
-    elif platform.system() == "Darwin" and (ROOT.parent / "tools" / "mac_test" / "binaries" / "stockfish-macos-universal").is_file():
-        candidate = ROOT.parent / "tools" / "mac_test" / "binaries" / "stockfish-macos-universal"
     else:
         found = shutil.which("stockfish")
         candidate = Path(found) if found else Path("/usr/games/stockfish")
     if not candidate.is_file():
         raise EngineError("Stockfish not found. Restore the bundled engine for your platform "
-                          "or use --engine or STOCKFISH_EXECUTABLE for another build.")
+                          "or set STOCKFISH_EXECUTABLE for another build.")
     if not os.access(candidate, os.X_OK):
         raise EngineError(f"Engine is not executable. Run: chmod +x {candidate}")
     return candidate

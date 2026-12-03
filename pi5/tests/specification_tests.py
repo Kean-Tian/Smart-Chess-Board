@@ -1,4 +1,3 @@
-import argparse
 import importlib.util
 import contextlib
 import hashlib
@@ -14,26 +13,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
-from software_limits import game_move_time, DEFAULT_MOVE_TIME_MS
+from software_limits import DEFAULT_MOVE_TIME_MS, MAX_ENGINE_TURN_MS, DEFAULT_ENGINE_THREADS, DEFAULT_ENGINE_HASH_MB
 from board_diagnostics import assess
 
 
 class SpecificationTests(unittest.TestCase):
-    def test_game_search_budget_and_invalid_overrides(self):
-        self.assertEqual(game_move_time("2000"), 2000)
-        self.assertEqual(game_move_time("5000"), 5000)
-        self.assertEqual(game_move_time(DEFAULT_MOVE_TIME_MS), 3000)
-        for bad in ["500", "1999", "5001", "10000", "abc"]:
-            with self.assertRaises(argparse.ArgumentTypeError):
-                game_move_time(bad)
-
-    def test_shared_menu_preserves_local_engine_limits(self):
-        from opponents import add_opponent_arguments
-        parser = argparse.ArgumentParser()
-        add_opponent_arguments(parser)
-        args = parser.parse_args([])
-        self.assertEqual((args.movetime, args.threads, args.hash_mb), (3000, 1, 16))
-        self.assertIs(parser._option_string_actions["--movetime"].type, game_move_time)
+    def test_ui_engine_defaults_stay_within_the_turn_budget(self):
+        self.assertEqual(DEFAULT_MOVE_TIME_MS, 3000)
+        self.assertLessEqual(DEFAULT_MOVE_TIME_MS, MAX_ENGINE_TURN_MS)
+        self.assertEqual(MAX_ENGINE_TURN_MS, 5000)
+        self.assertEqual((DEFAULT_ENGINE_THREADS, DEFAULT_ENGINE_HASH_MB), (1, 16))
 
     def test_target_diagnostics_requires_strict_scan_and_led_limits(self):
         timing = dict(max_us=10000, misses=0)
