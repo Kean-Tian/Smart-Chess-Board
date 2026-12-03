@@ -269,6 +269,16 @@ class IntegratedDiagnosticsTests(unittest.TestCase):
             self.assertFalse(self.mcu.armed or self.mcu.moving)
         self.assertEqual(self.core.fault,'')
 
+    def test_held_direction_is_one_bounded_command_without_restart(self):
+        self.ready()
+        request=dict(self.request([32768,0]),start=6000,maximum=6000,hold=True)
+        self.core.handle(request)
+        self.settle(lambda:self.core.motor_diagnostics.last_run is not None)
+        self.assertEqual(self.mcu.commands.count('ARM'),1)
+        self.assertEqual(sum(c.startswith('MOTOR_TEST ') for c in self.mcu.commands),1)
+        self.assertEqual(self.core.motor_diagnostics.hold_until,0)
+        self.assertTrue(self.core.motor_diagnostics.state()['confirmation_available'])
+
     def test_reference_profile_is_explicit_bounded_and_single_motor(self):
         self.ready()
         request=dict(cmd='motor_diag_run',steps=[32768,0],profile='reference',hardware_confirmed=True)

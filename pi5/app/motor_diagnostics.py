@@ -174,16 +174,9 @@ class MotorDiagnostics:
                 if kind=='motor':
                     confirmation='CONFIRM16_REFERENCE' if reference_profile else 'CONFIRM16'
                     cmd=f'MOTOR_TEST {steps[0]} {steps[1]} {profile[0]} {profile[1]} {profile[2]} 0 {confirmation}'
-                    deadline=time.monotonic()+29
-                    while True:
-                        if cancelled.is_set() or (hold and time.monotonic()>=self.hold_until):
-                            raise ValueError('Direction released')
-                        reply=link.request(cmd,timeout=min(30,max(.01,deadline-time.monotonic())),wait_done=True)
-                        if not hold: break
-                        if time.monotonic()>=deadline: raise TimeoutError('Bounded direction timeout')
-                        stopped_status(link)
-                        if cancelled.is_set() or time.monotonic()>=self.hold_until: raise ValueError('Direction released')
-                        link.request('ARM',timeout=.6)
+                    if cancelled.is_set() or (hold and time.monotonic()>=self.hold_until):
+                        raise ValueError('Direction released')
+                    reply=link.request(cmd,timeout=30,wait_done=True)
                     if reply.kind!='DONE': raise ValueError('No pulse-completion DONE')
                     rows=self.pulse_status(link,profile[1])
                     if any(rows[a]['issued']!=abs(steps[i]) or rows[a]['requested']!=steps[i] or rows[a]['busy'] for i,a in enumerate(('A','B'))):
@@ -380,6 +373,7 @@ class MotorDiagnostics:
                 result=job.result()
                 if self.run_epoch==self.epoch and not self.closing:
                     self.last_run=result; self.progress=result.get('rows',{})
+                    self.hold_until=0.
                     self.phase='idle';self.holding=result.get('holding',False);self.safe_acknowledged=not self.holding
                     if self.motion:
                         if result.get('operation') in ('transfer','supervised_demo'): self.motion.invalidate()

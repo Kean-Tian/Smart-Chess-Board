@@ -8,8 +8,10 @@ static double motor_cm=1.;
 static unsigned motor_speed=10000;
 
 static bool motor_direction(int i) {
-    const int a[]={-1024,0,0,1024},b[]={0,-1024,1024,0};
-    return command("{\"cmd\":\"motor_diag_run\",\"steps\":[%d,%d],\"start\":%u,\"maximum\":%u,\"acceleration\":4800,\"hold\":true,\"hardware_confirmed\":true}",a[i],b[i],motor_speed<6000 ? motor_speed : 6000,motor_speed);
+    /* One uninterrupted diagnostic, bounded by both pulses and duration. */
+    int pulses=motor_speed>32768/28 ? 32768 : (int)motor_speed*28;
+    const int a[]={-pulses,0,0,pulses},b[]={0,-pulses,pulses,0};
+    return command("{\"cmd\":\"motor_diag_run\",\"steps\":[%d,%d],\"start\":%u,\"maximum\":%u,\"acceleration\":4800,\"hold\":true,\"hardware_confirmed\":true}",a[i],b[i],motor_speed,motor_speed);
 }
 void scb_ui_release_jog(void) {
     if(motor_held) { motor_held=false; command("{\"cmd\":\"motor_diag_stop\"}"); }
