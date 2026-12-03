@@ -198,7 +198,7 @@ static void motor_simple_run(int op) {
     if(op==4 && state_flag("$.motor_diagnostics.magnet_busy")) {
         command("{\"cmd\":\"motor_diag_stop\"}"); return;
     }
-    if(op==4) { command("{\"cmd\":\"motor_diag_run\",\"operation\":\"magnet\",\"duration_ms\":1000,\"hardware_confirmed\":true}"); return; }
+    if(op==4) { command("{\"cmd\":\"motor_diag_run\",\"operation\":\"magnet_latch\",\"hardware_confirmed\":true}"); return; }
     motor_prompt(op);
 }
 static void motor_test_page(void) {
@@ -227,7 +227,7 @@ static void motor_test_page(void) {
             lv_obj_add_event_cb(b,motor_hold_event,LV_EVENT_ALL,(void *)(intptr_t)i);
         }
     }
-    button(root(),"Magnet: OFF | Tap ON (1 s)",32,motor_mode ? 956 : 900,656,72,false,"magnet-toggle",A_MOTOR_RUN,4,NULL);
+    button(root(),"Magnet: OFF | Tap ON",32,motor_mode ? 956 : 900,656,72,false,"magnet-toggle",A_MOTOR_RUN,4,NULL);
     motor_stop=button(root(),"STOP",32,motor_mode ? 1040 : 1010,656,90,true,"motor-stop",A_MOTOR_STOP,0,NULL);
     fault_reset_button=button(root(),"Reset fault",32,1130,656,64,false,"reset-fault",A_RESET_FAULT,0,NULL);
 }
@@ -260,7 +260,7 @@ static void refresh_motor_test(void) {
             bool busy=state_flag("$.motor_diagnostics.magnet_busy");
             button_value(hits[i].obj,!connected ? "Magnet: Unknown" :
                 state_flag("$.motor_diagnostics.magnet_active") ? "Magnet: ON | Tap OFF" :
-                busy ? "Magnet: Switching | Tap OFF" : "Magnet: OFF | Tap ON (1 s)");
+                busy ? "Magnet: Switching | Tap OFF" : "Magnet: OFF | Tap ON");
             disable(hits[i].obj,!connected || (!busy && !ready));
         } else if(hits[i].action==A_MOTOR_RUN || !strcmp(hits[i].id,"direction"))
             disable(hits[i].obj,hits[i].action==A_MOTOR_RUN && hits[i].value==5 ? !connected : !motor_held && !ready);

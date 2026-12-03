@@ -49,6 +49,7 @@ typedef struct {
     int64_t frame_started_at, last_frame_at, debounce_started_at;
     unsigned scan_frames, frame_us, max_frame_us, scan_misses, debounce_us;
     bool armed, moving, magnet;
+    bool diagnostic_magnet_latched; /* Explicit manual ON; link/fault shutdown still applies. */
     unsigned diagnostic_boot, diagnostic_generation;
     int64_t diagnostic_deadline;
     bool test_motion; /* Exclusive timer owner; normal polled motion is suspended. */

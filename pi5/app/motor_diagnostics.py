@@ -165,11 +165,14 @@ class MotorDiagnostics:
         elif kind=='magnet':
             ms=request.get('duration_ms')
             if isinstance(ms,bool) or not isinstance(ms,int) or not 1<=ms<=1000: raise ValueError('Magnet pulse must be 1..1000 ms')
+        elif kind=='magnet_latch':
+            pass  # Explicit manual ON remains active until OFF/STOP or a fault.
         else: raise ValueError('Unknown diagnostic operation')
         link=self.link; self.cancel=threading.Event(); cancelled=self.cancel
         self.run_epoch=self.epoch; self.phase='running'; self.safe_acknowledged=False
         self.last_run=None; self.progress={}
-        self.message='One bounded diagnostic request. Issued pulses do not prove physical movement.'
+        self.message=('Magnet stays ON until OFF/STOP, exit or fault.' if kind=='magnet_latch' else
+                      'One bounded diagnostic request. Issued pulses do not prove physical movement.')
         self.run_max_sps=profile[1] if kind=='motor' else 10000
         def execute():
             try:
@@ -196,15 +199,19 @@ class MotorDiagnostics:
                         raise ValueError('Completed pulse counts do not match request')
                     result=dict(completed=True,steps=steps,issued=[rows[a]['issued'] for a in ('A','B')],profile=profile,rows=rows,response=reply.payload)
                 else:
-                    link.request(f'MAGNET_PULSE {ms} CONFIRM',timeout=.6)
+                    link.request('MTEST_MAGNET_ON' if kind=='magnet_latch' else f'MAGNET_PULSE {ms} CONFIRM',timeout=.6)
                     self.magnet_active=True
-                    until=time.monotonic()+2
+                    until=None if kind=='magnet_latch' else time.monotonic()+2
                     while True:
                         if cancelled.wait(.02): raise ValueError('Magnet test stopped')
                         status=values(link.request('STATUS',timeout=.6))
+                        if status.get('magnet') not in ('0','1'): raise ValueError('Magnet state unknown')
                         self.magnet_active=status.get('magnet')=='1'
-                        if status.get('magnet')=='0': break
-                        if time.monotonic()>=until: raise TimeoutError('Magnet OFF not verified')
+                        if status.get('fault')!='NONE': raise ValueError('Magnet fault: '+status.get('fault','UNKNOWN'))
+                        if status.get('magnet')=='0':
+                            if kind=='magnet_latch': raise ValueError('Latched magnet switched OFF unexpectedly')
+                            break
+                        if until is not None and time.monotonic()>=until: raise TimeoutError('Magnet OFF not verified')
                     result=dict(completed=True,operation='magnet',response='OFF reported; pickup/release not verified')
                 stopped_status(link)
                 if cancelled.is_set(): raise ValueError('Diagnostic stopped')
@@ -471,7 +478,7 @@ class MotorDiagnostics:
                 self.phase, self.message = 'error', f'Safe shutdown unverified: {exc}. Check outputs physically.'
 
     def state(self):
-        return dict(magnet_active=self.magnet_active, magnet_busy=self.phase=='running' and self.run_kind=='magnet', home_valid=self.home.reference is not None, homing_status=self.home.status, homing_duration=self.home.duration, owned=self.owned, closing=self.closing, phase=self.phase,
+        return dict(magnet_active=self.magnet_active, magnet_busy=self.phase=='running' and self.run_kind in ('magnet','magnet_latch'), home_valid=self.home.reference is not None, homing_status=self.home.status, homing_duration=self.home.duration, owned=self.owned, closing=self.closing, phase=self.phase,
                     authorized=self.authorized, actuation_ready=False,
                     confirmation_available=self.owned and self.authorized and self.phase=='idle' and self.status.get('test')=='1' and not self.closing and not self.run_future and not self.job,
                     progress=self.progress, last_run=self.last_run,

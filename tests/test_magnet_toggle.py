@@ -12,7 +12,7 @@ class MagnetLink(DiagnosticLink):
         self.on = False
         self.observed = threading.Event()
     def request(self, command, **kwargs):
-        if command.startswith('MAGNET_PULSE'):
+        if command.startswith('MAGNET_PULSE') or command=='MTEST_MAGNET_ON':
             self.on = True
             return Frame('ACK', 1, 'MAGNET_PULSE')
         if command == 'STATUS' and self.on:
@@ -24,6 +24,12 @@ class MagnetLink(DiagnosticLink):
 
 class MagnetTests(unittest.TestCase):
     def test_on_status_and_manual_off_recover_readiness(self):
+        self.check_toggle('magnet')
+
+    def test_latched_on_and_manual_off_recover_readiness(self):
+        self.check_toggle('magnet_latch')
+
+    def check_toggle(self, operation):
         immediate = ImmediateExecutor()
         with ThreadPoolExecutor(max_workers=1) as motion:
             link = MagnetLink()
@@ -31,7 +37,7 @@ class MagnetTests(unittest.TestCase):
             diagnostic.simple_session = True
             diagnostic.enter(link)
             diagnostic.update(link)
-            diagnostic.run(dict(operation='magnet',duration_ms=1000,hardware_confirmed=True))
+            diagnostic.run(dict(operation=operation,duration_ms=1000,hardware_confirmed=True))
             self.assertTrue(link.observed.wait(1))
             self.assertTrue(diagnostic.state()['magnet_active'])
             self.assertTrue(diagnostic.state()['magnet_busy'])

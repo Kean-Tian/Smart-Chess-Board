@@ -37,7 +37,7 @@ static bool power_off(ScbCore *c) {
     c->test_motion=c->coordinated_motion=false; c->magnet_pulse_until=c->transfer_deadline=0;
     ok = (scb_motor_stop(&c->motor) == SCB_MOTOR_OK) && ok;
     ok = c->io.write(c->io.ctx, SCB_PIN_MAGNET, false) && ok;
-    c->magnet = false;
+    c->magnet = c->diagnostic_magnet_latched = false;
     return ok;
 }
 
@@ -456,6 +456,16 @@ static void command(ScbCore *c, char *line, int64_t now) {
         c->test_motion=c->moving=true; c->move_id=id; c->move_started=now;
         reply(c,"ACK",id,"MOTOR_TEST"); return;
     }
+    if (!strcmp(cmd,"MTEST_MAGNET_ON") && n==1) {
+        if (!require_armed(c,id,now)) return;
+        if (c->motor.enabled || c->magnet || c->transfer_deadline || c->diagnostic_deadline) {
+            reply(c,"ERR",id,"BUSY"); return;
+        }
+        if (!c->io.write(c->io.ctx,SCB_PIN_MAGNET,true)) { scb_core_fault(c,"GPIO"); return; }
+        c->magnet=true; c->diagnostic_magnet_latched=true;
+        c->magnet_started=now; c->magnet_pulse_until=0;
+        reply(c,"ACK",id,cmd); return;
+    }
     if (!strcmp(cmd,"MAGNET_PULSE") && n==3) {
         if (!require_armed(c,id,now)) return;
         long ms;
@@ -654,6 +664,7 @@ static void command(ScbCore *c, char *line, int64_t now) {
         if (!c->io.write(c->io.ctx, SCB_PIN_MAGNET, on)) { scb_core_fault(c, "GPIO"); return; }
         if (on && !c->magnet) { c->magnet_started = now; c->magnet_pulse_until=0; }
         if (!on) c->magnet_pulse_until=0;
+        c->diagnostic_magnet_latched=false;
         c->magnet = on;
         reply(c, "ACK", id, cmd); return;
     }
@@ -733,7 +744,7 @@ static bool motion_watchdogs(ScbCore *c, int64_t now) {
         if (!power_off(c)) { scb_core_fault(c,"GPIO"); return false; }
         c->armed=false;
     }
-    if (c->magnet && now - c->magnet_started >= SCB_MAGNET_MAX_US) {
+    if (c->magnet && !c->diagnostic_magnet_latched && now - c->magnet_started >= SCB_MAGNET_MAX_US) {
         scb_core_fault(c, "MAGNET_TIMEOUT"); return false;
     }
     if (c->motor.enabled && !c->moving && now - c->motor_enabled_at >= SCB_MOTOR_IDLE_HOLD_US) {
