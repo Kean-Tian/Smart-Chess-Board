@@ -4,6 +4,13 @@ static lv_obj_t *motor_summary, *motor_message, *motor_stop;
 static bool motor_held;
 static int motor_mode; /* Advanced and directional hold */
 static unsigned motor_speed=10000;
+/* Shared across A+/A-/B+/B- forms for this UI session, including Cancel/reopen. */
+static char motor_parameters[4][13]={"8192","3000","10000","4800"};
+static void motor_parameter_edit(lv_event_t *event) {
+    unsigned i=(unsigned)(uintptr_t)lv_event_get_user_data(event);
+    if(i<4) snprintf(motor_parameters[i],sizeof(motor_parameters[i]),"%s",
+                    lv_textarea_get_text(lv_event_get_target(event)));
+}
 
 static bool motor_direction(int i) {
     /* One uninterrupted diagnostic, bounded by both pulses and duration. */
@@ -56,7 +63,6 @@ static void motor_prompt(int operation) {
         "Before confirming: verify actual 1/16 mode, approved current/supply, clear travel and physical cutoff. Issued pulses are not physical motion proof.",16,60,656,20,MUTED);
     lv_obj_set_height(motor_form.error,100);
     const char *labels[]={"STEP pulses","Start STEP/s","Max STEP/s","Acceleration STEP/s2"};
-    const char *defaults[]={"8192","3000","10000","4800"};
     int count=operation==8 ? 0 : operation==9 || operation==6 ? 2 : advanced || operation==4 ? 1 : 4;
     for(int i=0;i<count;++i) {
         const char *label=operation==15 ? "Speed (STEP/s)" : operation==6 || operation==9 ? (i ? "Signed Y (mm)" : "Signed X (mm)") : operation==12 ? "Single-piece UCI (e.g. e2e4)" : operation==11 ? "Known square; blank uses held ref" : advanced ? "Known square / target (or origin)" : operation==4 ? "Pulse duration (1..1000 ms)" : labels[i];
@@ -69,7 +75,8 @@ static void motor_prompt(int operation) {
         bool square_input=operation==7 || operation==10 || operation==11 || operation==12 || operation==14;
         lv_textarea_set_accepted_chars(input,square_input ? "abcdefghinor12345678" : operation==6 || operation==9 ? "-0123456789." : "0123456789");
         char speed[16]; snprintf(speed,sizeof(speed),"%u",motor_speed);
-        lv_textarea_set_text(input,operation==15 ? speed : advanced || operation==6 ? "" : operation==4 ? "100" : defaults[i]);
+        lv_textarea_set_text(input,operation==15 ? speed : advanced || operation==6 ? "" : operation==4 ? "100" : motor_parameters[i]);
+        if(operation<4) lv_obj_add_event_cb(input,motor_parameter_edit,LV_EVENT_VALUE_CHANGED,(void *)(uintptr_t)i);
         lv_obj_add_event_cb(input,motor_focus,LV_EVENT_FOCUSED,NULL);
         lv_obj_add_event_cb(input,motor_focus,LV_EVENT_CLICKED,NULL);
     }
