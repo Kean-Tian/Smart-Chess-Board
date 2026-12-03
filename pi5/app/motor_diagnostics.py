@@ -18,7 +18,6 @@ class MotorDiagnostics:
         self.motion_io, self.calibration = motion_io or io, calibration
         self.motion=motion;self.holding=False
         self.home = DiagnosticHome()
-        self.home_checked_at=0.
         self.run_future = None
         self.cancel = threading.Event()
         self.last_run = None
@@ -26,6 +25,7 @@ class MotorDiagnostics:
         self.run_epoch = 0
         self.last_progress = 0.
         self.run_kind=''
+        self.directional_active=False
         self.run_max_sps=10000
         self.current_action=''
         self.simple_session=False
@@ -138,6 +138,7 @@ class MotorDiagnostics:
         if hold: self.hold_until=time.monotonic()+.45
         kind=request.get('operation','motor')
         self.run_kind=kind
+        self.directional_active=hold and kind=='motor'
         steps=request.get('steps'); profile=[request.get('start'),request.get('maximum'),request.get('acceleration')]
         reference_profile=request.get('profile')=='reference'
         if request.get('profile') not in (None,'reference'):
@@ -152,9 +153,14 @@ class MotorDiagnostics:
                 raise ValueError('Reference profile requires exactly one motor')
             profile=[6000,12000,4800]
         elif kind=='motor':
+            if hold:
+                maximum=profile[1]
+                if isinstance(maximum,bool) or not isinstance(maximum,int):
+                    raise ValueError('Use an integer direction speed')
+                profile=[min(6000,maximum),maximum,4800]
             self.validate(steps,*profile)
-            limit=int(values(self.link.request('MTEST_STATUS',timeout=.6)).get('limit','0'))
-            if profile[1]>limit: raise ValueError('Requested rate exceeds installed firmware capability; update firmware')
+            if hold and sum(bool(v) for v in steps)!=1:
+                raise ValueError('Direction control requires exactly one motor')
         elif kind=='magnet':
             ms=request.get('duration_ms')
             if isinstance(ms,bool) or not isinstance(ms,int) or not 1<=ms<=1000: raise ValueError('Magnet pulse must be 1..1000 ms')
@@ -170,6 +176,8 @@ class MotorDiagnostics:
                 controller=link.request('MTEST_STATUS',timeout=.6)
                 if controller.kind!='STATUS' or any(values(controller).get(k)!='0' for k in ('enabled','busy','failed')):
                     raise ValueError('Diagnostic outputs not safely disabled')
+                if kind=='motor' and not reference_profile and profile[1]>int(values(controller).get('limit','0')):
+                    raise ValueError('Requested rate exceeds installed firmware capability; update firmware')
                 if reference_profile and values(controller).get('reference')!='1':
                     raise ValueError('Reference-profile firmware capability required')
                 if cancelled.is_set(): raise ValueError('Diagnostic canceled before ARM')
@@ -406,11 +414,9 @@ class MotorDiagnostics:
                 if self.run_epoch==self.epoch:
                     self.home.invalidate()
                     self.blocked_reason=str(exc); self.stop(link)
-        if self.owned and self.phase=='idle' and self.home.reference is not None and not self.job and not self.run_future and not self.stop_job and time.monotonic()-self.home_checked_at>.5:
-            self.home_checked_at=time.monotonic()
-            try: self.home.read(self.link)
-            except Exception: self.home.invalidate()
-        if self.phase=='running' and self.run_kind=='motor' and not self.job and time.monotonic()-self.last_progress>.2:
+        # Home counts are read on Set Home/Home and after STOP, never in this
+        # event loop: a serial wait can starve the 450 ms direction renewal.
+        if self.phase=='running' and self.run_kind=='motor' and not self.directional_active and not self.job and time.monotonic()-self.last_progress>.2:
             self.last_progress=time.monotonic()
             self.job=(self.epoch,self.io.submit(self.pulse_status,self.link,self.run_max_sps))
         elif (self.phase=='running' and self.run_kind=='calibrated' and self.current_action in ('xy','square','origin','position','distance','hold')

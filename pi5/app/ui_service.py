@@ -132,6 +132,7 @@ class UiCore:
     def latch_fault(self, reason):
         self.fault = str(reason)
         self.calibrated_motion.invalidate()
+        self.motor_diagnostics.home.invalidate()
         self.motor_diagnostics.stop(self.link)
         self.led_diagnostics.stop(exit_mode=True)
         self.check_after = None
