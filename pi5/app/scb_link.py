@@ -1,6 +1,7 @@
 """Pi-side USB client. This module never opens Raspberry Pi GPIO lines."""
 from __future__ import annotations
 
+import os
 import queue
 import secrets
 import select
@@ -154,6 +155,7 @@ class ScbLink:
         self._write_lock = threading.Lock()
         self._pending = {}
         self._counter = secrets.randbelow(1_000_000_000) + 1
+        self._motion_log=os.environ.get("SCB_MOTION_LOG")=="1"
         self._failure: Exception | None = None
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
         self._heartbeat = threading.Thread(target=self._heartbeat_loop, daemon=True)
@@ -208,6 +210,9 @@ class ScbLink:
             if self.serial.write(payload) != len(payload):
                 raise DeviceError("Incomplete serial write")
 
+        if self._motion_log and command.split()[0] in {"ARM","STOP","HOME","SNAPSHOT","MAGNET","MAGNET_PULSE","MOTOR_TEST","MOTION_BEGIN","MOTION_END","MOTOR_COORD","MOTOR_REFERENCE","MOTOR_ENABLE","MARK"}:
+            print(f'{time.time():.3f} TX @{request_id} {command}',flush=True)
+
     def _next_id(self):
         with self._lock:
             self._counter = self._counter % 2_000_000_000 + 1
@@ -244,6 +249,8 @@ class ScbLink:
                         fragment.clear()
                         continue
                     fragment.clear()
+                    if self._motion_log and frame.kind in {"DONE","ERR","FAULT","SNAPSHOT"}:
+                        print(f'{time.time():.3f} RX {frame.kind} {frame.request_id} {frame.payload}',flush=True)
                     if frame.request_id is not None:
                         with self._lock:
                             pending = self._pending.get(frame.request_id)

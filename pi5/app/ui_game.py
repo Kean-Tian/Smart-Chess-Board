@@ -402,8 +402,8 @@ class GameSession:
         """Preference only: never schedules a motor operation or changes gameplay."""
         if self.mode != "pvc" or not isinstance(enabled, bool):
             raise ValueError("Automated Movement is an ON/OFF preference for Vs computer only")
-        if self.motion_active:
-            raise ValueError("Wait for the physical movement to finish before changing this setting")
+        if enabled and self.motion_active:
+            raise ValueError("Wait for the physical movement to finish before enabling automation")
         self.automated_movement = enabled
 
     def set_coaching(self, side, enabled):

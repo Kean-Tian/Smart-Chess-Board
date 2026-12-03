@@ -14,9 +14,9 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from calibrated_motion import (BASE_CHECKS,TRANSFER_CHECKS,POSITIONING_CHECKS,CalibratedMotion,validate_profile,
     fingerprint,missing_checks,square_xy,pulse_target,route,transfer_plan,apply_profile,
-    execute_transfer,reference,move_xy,template)
+    execute_transfer,execute_supervised_demo,demo_requirements,reference,move_xy,template)
 from motor_calibration import MotorCalibration,measurement
-from board_game import fen_board,occupancy,expected_occupancy
+from board_game import fen_board,occupancy,expected_occupancy,square
 from position_presets import STANDARD_FEN
 from scb_link import Frame
 from ui_service import UiCore
@@ -29,7 +29,7 @@ def profile():
         a1_xy_mm=[30.,30.],board_axes=[[1,0],[0,1]],limits_mm=[[0.,360.],[0.,360.]],
         speed_mm_s=100.,acceleration_mm_s2=100.,pulse_profile=[1000,2000,1000],
         pickup_us=0,release_us=0,reference_settle_us=0,
-        transfer=dict(piece_radii_mm=dict.fromkeys('pnbrqk',3.),carriage_radius_mm=2.,clearance_mm=1.,
+        transfer=dict(piece_radii_mm=dict.fromkeys('pnbrqk',3.),carriage_radius_mm=2.,clearance_mm=1.,magnetic_clearance_mm=7.,
             planner_margin_mm=.5,exclusion_zones_mm=[],timing_us=dict(prepare=100000,snapshot=10000,
                 magnet_on=10000,magnet_off=10000,scheduler_margin=10000,segment_overhead=10000)))
 
@@ -300,6 +300,67 @@ class TransferTests(unittest.TestCase):
         self.assertNotIn('GOTO',link.commands);self.assertNotIn('MOVE',link.commands)
 
 
+class SupervisedDemoTests(unittest.TestCase):
+    def setup_demo(self):
+        p=profile();p.update(positioning_only=True,positioning_limits_mm=[[40,300],[40,300]],
+            positioning_error_mm=.5,stopping_clearance_mm=1.)
+        p['transfer']['carriage_radius_mm']=4.
+        digest=fingerprint(p)
+        doc=dict(parameters=p,fingerprint=digest,evidence={key:dict(fingerprint=digest,confirmed=True,
+            operator='software fixture',reference='not physical evidence') for key in POSITIONING_CHECKS+('magnet',)})
+        class DemoLink(Link):
+            wrong=False
+            def request(self,cmd,**kw):
+                if cmd=='SNAPSHOT':
+                    self.commands.append(cmd)
+                    mask=0 if self.wrong else 1<<square('f3' if self.released else 'e3')
+                    return Frame('SNAPSHOT',1,f'occupy={mask:016X} frame=100 fault=NONE')
+                return super().request(cmd,**kw)
+        return doc,DemoLink()
+    def test_first_supervised_trial_never_grants_transfer_readiness(self):
+        doc,link=self.setup_demo();before=copy.deepcopy(doc)
+        execute_supervised_demo(link,doc,'e3f3',threading.Event())
+        self.assertEqual(doc,before);self.assertEqual(link.commands[-1],'STOP')
+        self.assertFalse(link.armed or link.enabled or link.magnet)
+        self.assertEqual(sum(c.startswith('MOTOR_COORD') for c in link.commands),1)
+        self.assertIn('MOTOR_LIMITS 41.5 298.5 41.5 298.5',link.commands)
+        self.assertLess(next(i for i,c in enumerate(link.commands) if c.startswith('MOTION_BEGIN')),link.commands.index('MAGNET ON'))
+        with self.assertRaises(ValueError): transfer_plan(doc,STANDARD_FEN,'e2e4',occupancy(fen_board(STANDARD_FEN)),[190,110])
+    def test_rejects_missing_checks_outside_range_nonadjacent_and_wrong_occupancy(self):
+        for change in ('magnet','margin','delay','outside','far','board'):
+            doc,link=self.setup_demo();move='e3f3'
+            if change=='magnet': del doc['evidence']['magnet']
+            elif change=='margin': doc['parameters']['positioning_error_mm']=None
+            elif change=='delay': doc['parameters']['pickup_us']=4900000
+            elif change=='outside': move='a1b1'
+            elif change=='far': move='e3g3'
+            else: link.wrong=True
+            with self.subTest(change=change),self.assertRaises(ValueError): execute_supervised_demo(link,doc,move,threading.Event())
+            self.assertNotIn('ARM',link.commands);self.assertNotIn('MAGNET ON',link.commands)
+    def test_stop_failure_and_changed_arrival_always_disable(self):
+        for failure in ('stop','timeout','snapshot'):
+            doc,link=self.setup_demo();cancel=threading.Event()
+            def hook(cmd):
+                if cmd=='MAGNET ON' and failure=='stop': cancel.set()
+                if cmd.startswith('MOTOR_COORD') and failure=='timeout': raise TimeoutError('fixture timeout')
+                if cmd=='MAGNET OFF' and failure=='snapshot': link.wrong=True
+            link.hook=hook
+            with self.subTest(failure=failure),self.assertRaises((ValueError,TimeoutError)):
+                execute_supervised_demo(link,doc,'e3f3',cancel)
+            self.assertEqual(link.commands[-1],'STOP');self.assertFalse(link.armed or link.enabled or link.magnet)
+    def test_idle_and_magnet_deadlines_are_not_extended(self):
+        for phase in ('reference','carry'):
+            doc,link=self.setup_demo();clock=[0.]
+            def hook(cmd):
+                if (phase=='reference' and cmd.startswith('MOTOR_REFERENCE')) or (phase=='carry' and cmd.startswith('MOTOR_COORD')):
+                    clock[0]+=5
+            link.hook=hook
+            with patch('calibrated_motion.time.monotonic',side_effect=lambda:clock[0]):
+                with self.assertRaises(TimeoutError): execute_supervised_demo(link,doc,'e3f3',threading.Event())
+            self.assertEqual(link.commands[-1],'STOP');self.assertFalse(link.magnet or link.enabled)
+            if phase=='reference': self.assertNotIn('MAGNET ON',link.commands)
+
+
 class ServiceTests(unittest.TestCase):
     def setUp(self):
         self.h=Harness();self.s=self.h.s;self.s.end();self.s.maybe_search=lambda **kwargs:None
@@ -329,6 +390,23 @@ class ServiceTests(unittest.TestCase):
     def request(self):
         self.core.handle(dict(cmd='execute_computer',move='e2e4',reference_square='e3',
                               reference_confirmed=True,hardware_confirmed=True))
+    def test_supervised_interior_demo_has_no_game_or_evidence_side_effects(self):
+        self.s.end();doc,link=SupervisedDemoTests().setup_demo();self.link=link;self.core.link=link
+        store=self.core.calibrated_motion.store;store.save_profile(doc['parameters'],True)
+        for key in doc['evidence']: store.attest(key,'software fixture','not physical evidence',True)
+        before=list(self.h.store.db.iterdump());evidence=copy.deepcopy(store.profile()['evidence'])
+        self.core.handle(dict(cmd='motor_diag_enter'));self.settle(lambda:self.core.motor_diagnostics.phase=='idle')
+        self.core.handle(dict(cmd='motor_diag_authorize',enabled=True))
+        request=dict(cmd='motor_diag_transfer',move='e3f3',supervised_demo=True,hardware_confirmed=True,identity_confirmed=True)
+        with self.assertRaises(ValueError): self.core.handle(dict(request,hardware_confirmed=False))
+        self.assertNotIn('ARM',link.commands)
+        self.core.handle(request)
+        self.settle(lambda:self.core.motor_diagnostics.last_run is not None)
+        self.assertEqual(self.core.motor_diagnostics.last_run['operation'],'supervised_demo')
+        self.assertEqual(link.commands[-1],'STOP');self.assertEqual(list(self.h.store.db.iterdump()),before)
+        self.assertEqual(store.profile()['evidence'],evidence)
+        self.assertFalse(self.core.automatic_movement_readiness()['ready'])
+        self.assertFalse(self.core.calibrated_motion.state()['transfer_verified'])
     def test_existing_transaction_accepts_only_after_completed_transfer_and_fresh_board(self):
         self.request()
         self.assertEqual(self.s.game.move_history,[])
@@ -390,6 +468,35 @@ class ServiceTests(unittest.TestCase):
         self.core.handle(dict(cmd='motor_diag_stop'));self.settle(lambda:self.core.motor_diagnostics.stop_job is None)
         self.assertFalse(self.core.calibrated_motion.state()['reference_valid'])
         self.assertFalse(self.link.enabled)
+    def test_distance_and_expired_hold_stop(self):
+        self.s.end()
+        self.core.handle(dict(cmd='motor_diag_enter'))
+        self.settle(lambda:self.core.motor_diagnostics.phase=='idle')
+        self.core.handle(dict(cmd='motor_diag_authorize',enabled=True))
+        def run(action,**kwargs):
+            self.core.handle(dict(cmd='motor_diag_calibrated',action=action,hardware_confirmed=True,**kwargs))
+            self.settle(lambda:self.core.motor_diagnostics.run_future is None)
+        run('apply')
+        run('reference',square='e3')
+        initial=self.core.calibrated_motion.estimated_xy[:]
+        run('distance',direction='X+',cm=.5,speed='start')
+        self.assertEqual(self.core.calibrated_motion.estimated_xy,[initial[0]+5,initial[1]])
+        self.core.handle(dict(cmd='motor_diag_calibrated',action='hold',direction='Y+',speed='start',hardware_confirmed=True))
+        self.core.motor_diagnostics.hold_until=time.monotonic()-1
+        self.settle(lambda:self.core.motor_diagnostics.stop_job is None and not self.core.motor_diagnostics.holding)
+        self.assertIn('STOP',self.link.commands)
+        self.assertFalse(self.core.calibrated_motion.state()['reference_valid'])
+
+    def test_toggle_off_during_transfer_preserves_current_transaction(self):
+        def turn_off(command):
+            if command=='MAGNET ON':
+                self.core.handle(dict(cmd='automated_movement',enabled=False))
+        self.link.hook=turn_off
+        self.request()
+        self.settle(lambda:self.s.game.move_history==['e2e4'])
+        self.assertFalse(self.s.automated_movement)
+        self.assertFalse(self.s.paused)
+
     def test_board_restart_invalidates_reference_and_faults_diagnostic_owner(self):
         self.s.end();self.core.handle(dict(cmd='motor_diag_enter'))
         self.settle(lambda:self.core.motor_diagnostics.phase=='idle')

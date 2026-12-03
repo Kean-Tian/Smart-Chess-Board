@@ -26,7 +26,7 @@ from ui_hardware import execute_motion, reset_fault, stopped_status, fresh_snaps
 from led_diagnostics import LedDiagnostics
 from motor_diagnostics import MotorDiagnostics
 from motor_calibration import MotorCalibration
-from calibrated_motion import CalibratedMotion, execute_transfer, square_xy, transfer_plan
+from calibrated_motion import CalibratedMotion, execute_transfer, square_xy, transfer_plan, apply_profile, reference
 from setup_leds import SetupLeds, placement_colors
 from position_presets import PRESETS, validate_position
 from user_position_presets import UserPositionPresets
@@ -75,6 +75,12 @@ class UiCore:
         self.motion_job = self.led_job = None
         self.motion_cancel = threading.Event()
         self.motion_context = None
+        self.auto_attempt = None
+        self.game_hold_until = 0.
+        self.auto_confirmed = False
+        self.movement_stage = ''
+        self.movement_move = ''
+        self.movement_started = self.movement_elapsed = 0.
         self.led_sent = None
         self.led_context = None
         self.setup_leds = SetupLeds()
@@ -107,9 +113,16 @@ class UiCore:
         return self.calibrated_motion.readiness(self.automatic_motion,self.link,fault=self.fault,
                                                 diagnostic_owned=self.motor_diagnostics.owned or self.led_diagnostics.owned)
 
+    def stage(self, name):
+        self.movement_stage=name
+        self.movement_elapsed=max(0,time.monotonic()-self.movement_started)
+        print(f'{time.time():.3f} move={self.movement_move} elapsed={self.movement_elapsed:.3f}s {name}',flush=True)
+
     def stop_motion(self):
         # STOP uses the short-request worker, so a long MOVE wait cannot delay it.
-        if self.motion_job or self.session.motion_active:
+        if self.motion_job or self.session.motion_active or self.game_hold_until:
+            self.game_hold_until=0.
+            self.calibrated_motion.invalidate()
             self.motion_cancel.set()
             self.session.cancel_motion()
             if self.link and (not self.stop_job or self.stop_job.done()):
@@ -276,6 +289,8 @@ class UiCore:
                                  guidance_white=request.get("guidance_white"), guidance_black=request.get("guidance_black"),
                                  guidance_human=request.get("guidance_human"),
                                  automated_movement=request.get("automated_movement", False))
+            self.movement_stage=''
+            self.auto_confirmed=False
             self.setup_page = False  # Native page entry opts in after successful preparation.
         elif cmd == "scan":
             if not self.link:
@@ -285,9 +300,43 @@ class UiCore:
         elif cmd == "guidance":
             self.session.set_guidance(request.get("enabled"), side=request.get("side"))
         elif cmd == "automated_movement":
-            if self.motion_job or (self.stop_job and not self.stop_job.done()):
-                raise ValueError("Wait for physical movement and stopping to finish before changing this setting")
-            self.session.set_automated_movement(request.get("enabled"))
+            enabled=request.get("enabled")
+            if enabled and (self.motion_job or self.stop_job):
+                raise ValueError("Wait for active movement to finish before enabling automatic movement")
+            self.session.set_automated_movement(enabled)
+            self.auto_confirmed=enabled and request.get('hardware_confirmed') is True
+            if not enabled and self.motion_context and self.motion_context[3:4]==('reference',):
+                self.stop_motion()
+            if not enabled and self.motion_context and self.motion_context[3:4]==('plan',):
+                self.motion_cancel.set()
+            if not enabled and self.game_hold_until and not self.session.motion_active:
+                self.stop_motion()
+        elif cmd == "game_reference":
+            s=self.session
+            doc=self.calibrated_motion.reload()
+            if (request.get('hardware_confirmed') is not True or not s.automated_movement or not s.active
+                    or s.paused or not s.synchronized() or self.job or self.motion_job or self.stop_job
+                    or self.game_hold_until or not self.automatic_movement_readiness()['can_reference']):
+                raise ValueError('Confirm safe alignment in an active synchronized game with verified transfer calibration')
+            name=request.get('square')
+            square_xy(doc['parameters'],name)
+            self.auto_confirmed=True
+            if s.computer_move:
+                return self.handle(dict(cmd='execute_computer',move=s.computer_move,reference_square=name,
+                                        reference_confirmed=True,hardware_confirmed=True))
+            link=self.link
+            self.motion_cancel=threading.Event()
+            cancel=self.motion_cancel
+            self.motion_context=(link,s.generation,'','reference')
+            def align():
+                digest=apply_profile(link,doc,True,cancel)
+                until=time.monotonic()+4.4
+                point=reference(link,doc['parameters'],name,True,cancel)
+                return digest,point,until
+            self.motion_job=self.motion_io.submit(align)
+        elif cmd == "motion_stop":
+            if self.motion_job or self.session.motion_active or self.game_hold_until:
+                self.latch_fault("Operator STOP")
         elif cmd == "coaching":
             self.session.set_coaching(request.get("side"), request.get("enabled"))
         elif cmd == "check":
@@ -308,7 +357,7 @@ class UiCore:
                 raise ValueError("Resolve the board fault and use Reset fault before starting")
             self.session.start(request.get("verified"))
         elif cmd == "pause":
-            if self.session.motion_active:
+            if self.session.motion_active or self.game_hold_until or self.motion_job:
                 self.latch_fault("Motion interrupted by Pause")
             self.session.pause()
         elif cmd == "resume":
@@ -356,7 +405,17 @@ class UiCore:
                 if current is None: raise ValueError('Explicit mechanical reference required')
                 fen=self.session.game.fen();mask=self.session.mask
                 self.motion_context+=("plan",fen,mask,document,reference_square,confirmed_reference)
-                self.motion_job = self.motion_io.submit(transfer_plan,document,fen,move,mask,current)
+                self.movement_move=move
+                self.movement_started=time.monotonic()
+                self.auto_attempt=(self.session.generation,fen,move)
+                link=self.link
+                def preflight():
+                    self.stage('Reading occupancy')
+                    sensed,_=fresh_snapshot(link)
+                    if sensed!=mask: raise ValueError('Fresh occupancy differs from the accepted board')
+                    self.stage('Planning path')
+                    return transfer_plan(document,fen,move,sensed,current)
+                self.motion_job = self.motion_io.submit(preflight)
             else:
                 self.session.begin_motion(move)
                 # Compatibility executor remains unreachable behind real readiness
@@ -365,7 +424,7 @@ class UiCore:
         elif cmd == "end":
             if not self.session.active and self.session.game_id:
                 return None
-            if self.session.motion_active:
+            if self.session.motion_active or self.game_hold_until or self.motion_job:
                 self.latch_fault("Motion interrupted by End game")
             self.session.end(request.get("result", "*"))
         elif cmd == "hint":
@@ -408,7 +467,7 @@ class UiCore:
                 or self.stop_job or self.led_diagnostics.owned or self.fault):
             raise ValueError("Motor diagnostics require no game, motion, LED ownership or unresolved fault")
         if not self.link:
-            raise ValueError("Connect the board in Sensor Test first")
+            raise ValueError("Connect the board first")
         if cmd == "motor_diag_enter":
             if self.job:
                 raise ValueError("Wait for board I/O to finish")
@@ -425,10 +484,17 @@ class UiCore:
             diagnostic.run(request)
         elif cmd == "motor_diag_measure":
             diagnostic.save_measurement(request)
+        elif cmd == 'motor_diag_hold_alive':
+            diagnostic.renew_hold()
         elif cmd == "motor_diag_calibrated":
             if self.job: raise ValueError('Wait for board I/O to finish')
             diagnostic.run_calibrated(request)
         elif cmd == "motor_diag_transfer":
+            document=self.calibrated_motion.reload()
+            if request.get('supervised_demo') is True and document and document['parameters'].get('positioning_only'):
+                if self.job: raise ValueError('Wait for board I/O to finish')
+                diagnostic.run_demo(request)
+                return None
             if request.get('identity_confirmed') is not True:
                 raise ValueError('Piece identities remain unverified: confirm actual piece types/colors match the prepared FEN before transfer')
             if self.job or not self.session.game or not self.session.synchronized():
@@ -476,7 +542,7 @@ class UiCore:
 
     def poll_board(self, diagnostics=False):
         # 只请求对局需要的整盘数据和状态；MCU 持续独立扫描。
-        result = {"owned_motion": self.session.motion_active or
+        result = {"owned_motion": self.session.motion_active or bool(self.game_hold_until) or bool(self.motion_context and self.motion_context[3:4]==("reference",)) or
                   (self.motor_diagnostics.owned and (self.motor_diagnostics.phase=='running' or self.motor_diagnostics.holding or self.motor_diagnostics.stop_job is not None))}
         if self.calibrated_motion.document and self.calibrated_motion.capability_link is not self.link:
             try: result['motion_caps']=fields(self.link.request('MOTION_CAPS',timeout=.6))
@@ -548,7 +614,7 @@ class UiCore:
                     fault = result["status"].get("fault", "NONE")
                     if fault != "NONE":
                         self.latch_fault(fault)
-                    if not result.get("owned_motion") and not self.session.motion_active and any(result["status"].get(key) == "1" for key in ("armed", "moving", "magnet")):
+                    if not result.get("owned_motion") and not self.session.motion_active and not self.game_hold_until and any(result["status"].get(key) == "1" for key in ("armed", "moving", "magnet")):
                         self.latch_fault("Unexpected active actuators")
                         self.submit("stop", lambda: self.link.request("STOP", timeout=0.6))
                 elif kind in {"reset_fault", "resume"}:
@@ -655,23 +721,31 @@ class UiCore:
                 if (context[0] is not self.link or context[1] != self.session.generation or
                         self.motion_cancel.is_set() or self.fault):
                     raise ValueError("Interrupted motion cannot advance the game")
-                if len(context)>3 and context[3]=='plan':
-                    if (self.session.paused or not self.session.active or self.session.game.fen()!=context[4]
+                if context[3:4]==('reference',):
+                    self.calibrated_motion.applied,self.calibrated_motion.estimated_xy,self.game_hold_until=result
+                    if not self.session.automated_movement or self.session.paused or not self.session.active:
+                        self.stop_motion()
+                elif len(context)>3 and context[3]=='plan':
+                    if (not self.session.automated_movement or self.session.paused or not self.session.active or self.session.game.fen()!=context[4]
                             or self.session.restore or self.session.ambiguous or self.session.computer_move!=context[2]
                             or not self.session.synchronized()):
                         raise ValueError('Position changed while planning; use manual instructions')
                     self.session.begin_motion(context[2]);self.motion_context=context[:3]
+                    self.game_hold_until=0.
                     self.motion_job=self.motion_io.submit(execute_transfer,self.link,context[6],context[4],context[2],context[5],
-                        self.motion_cancel,reference_square=context[7],reference_confirmed=context[8])
+                        self.motion_cancel,reference_square=context[7],reference_confirmed=context[8],stage=self.stage)
                 else:
                     mask,barrier=result
                     self.board_barrier = barrier
                     self.session.finish_motion(context[2], mask)
+                    self.stage(f'Move accepted, occupancy {mask:016X}')
                     self.calibrated_motion.estimated_xy=None
             except Exception as exc:
                 if len(context)>3 and context[3]=='plan':
+                    self.stage(f'Manual fallback: {exc}')
                     self.notice=f'Automatic execution unavailable: {exc}. Follow manual computer-move instructions.'
                 else:
+                    self.stage(f'Failed: {exc}')
                     self.session.cancel_motion()
                     self.latch_fault(str(exc))
         self.session.tick()
@@ -679,6 +753,16 @@ class UiCore:
             self.latch_fault("Motion interrupted by game pause or expiry")
         if self.session.active and not self.session.paused:
             self.session.maybe_search()
+        s=self.session
+        if self.game_hold_until and (time.monotonic()>=self.game_hold_until or s.paused or not s.active
+                                     or self.calibrated_motion.estimated_xy is None):
+            self.stop_motion()
+        if (self.auto_confirmed and s.automated_movement and s.active and not s.paused and s.computer_move
+                and not self.motion_job and not self.job and not self.stop_job and s.synchronized()
+                and not s.restore and not s.ambiguous and s.computer_action()['automatic_eligible']
+                and self.auto_attempt!=(s.generation,s.game.fen(),s.computer_move)
+                and self.automatic_movement_readiness()['ready']):
+            self.handle(dict(cmd='execute_computer',move=s.computer_move,hardware_confirmed=True))
         self.session.refresh_computer_feedback(allowed=not (
             self.fault or self.led_diagnostics.owned or self.motor_diagnostics.owned
             or (self.motion_job is not None and not (self.motion_context and len(self.motion_context)>3 and self.motion_context[3]=='plan'))
@@ -706,7 +790,7 @@ class UiCore:
         readiness = self.automatic_movement_readiness()
         state.update({"automated_movement_ready": readiness["ready"],
                       "automated_movement_readiness": readiness,
-                      "automated_movement_status": readiness["reason"] if self.session.automated_movement else "Manual execution.",
+                      "automated_movement_status": self.movement_status(readiness),
                       "motion_setting_locked": self.session.motion_active or self.motion_job is not None or
                                                bool(self.stop_job and not self.stop_job.done())})
         state["motor_diagnostics"] = self.motor_diagnostics.state()
@@ -725,12 +809,25 @@ class UiCore:
                       "diagnostic_error": self.diagnostic_error})
         return state
 
+    def movement_status(self, readiness):
+        s=self.session
+        if self.movement_stage and (self.motion_job or not s.computer_move or self.movement_move==s.computer_move):
+            elapsed=time.monotonic()-self.movement_started if self.motion_job else self.movement_elapsed
+            return f'{self.movement_move}  {elapsed:.1f}s  {self.movement_stage}'
+        if not s.automated_movement: return 'Manual execution.'
+        prefix=(s.computer_move+'  ') if s.computer_move else ''
+        if s.computer_move and not s.computer_action()['automatic_eligible']:
+            return prefix+'Manual placement required for this move.'
+        if readiness.get('can_reference') and not readiness['ready']:
+            return prefix+'Align at a known square. Open Computer move to confirm reference.'
+        return prefix+readiness['reason']
+
     def controller_lost(self):
         self.setup_page = False
         self.refresh_setup_feedback()
         self.motor_diagnostics.stop(self.link, exit_mode=True)
         self.led_diagnostics.stop(exit_mode=True)
-        if self.session.motion_active:
+        if self.session.motion_active or self.motion_job or self.game_hold_until:
             self.latch_fault("UI disconnected during motion")
         if self.session.active and not self.session.paused:
             self.session.tick_clock_only()

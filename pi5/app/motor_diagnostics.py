@@ -4,10 +4,11 @@ Reuses UiCore's serial owner, ordinary I/O executor and priority STOP executor.
 Authorization opens prompts only; every physical request needs safety confirmation.
 """
 from ui_hardware import stopped_status, values
+import math
 import threading
 import time
 from motor_calibration import measurement
-from calibrated_motion import apply_profile, reference, position, move_xy, square_xy, missing_checks,execute_transfer
+from calibrated_motion import apply_profile, reference, position, move_xy, square_xy, positioning_inside, segment_budget, missing_checks,execute_transfer,execute_supervised_demo,demo_requirements
 
 
 class MotorDiagnostics:
@@ -24,6 +25,7 @@ class MotorDiagnostics:
         self.run_kind=''
         self.run_max_sps=10000
         self.current_action=''
+        self.hold_until=0.
         self.saved=[]; self.storage_error=''
         if calibration:
             try: self.saved=calibration.records()[-8:]
@@ -209,9 +211,26 @@ class MotorDiagnostics:
         if not document or missing_checks(document): raise ValueError('Store measured calibration and its physical evidence first')
         action=request.get('action');p=document['parameters'];link=self.link
         self.current_action=action
-        if action not in ('apply','reference','xy','square','origin','position'): raise ValueError('Unknown calibrated action')
+        if action not in ('apply','reference','xy','square','origin','position','distance','hold'): raise ValueError('Unknown calibrated action')
         if action!='apply' and self.motion.applied!=document['fingerprint']:
             raise ValueError('Explicitly apply this exact calibration before reference/movement')
+        if action in ('distance','hold'):
+            if not self.holding or self.motion.estimated_xy is None:
+                raise ValueError('Align and establish a live manual reference first')
+            directions={'X+':(1,0),'X-':(-1,0),'Y+':(0,1),'Y-':(0,-1)}
+            direction=directions.get(request.get('direction'))
+            speed=request.get('speed')
+            if direction is None or speed not in ('start','profile'):
+                raise ValueError('Select a Cartesian direction and a verified speed')
+            p=dict(p)
+            if speed=='start':
+                start,maximum,accel=p['pulse_profile']
+                p['pulse_profile']=[start,start,accel]
+            cm=request.get('cm')
+            if action=='distance' and (type(cm) not in (float,int) or not math.isfinite(cm) or cm<=0):
+                raise ValueError('Enter a finite positive distance in centimeters')
+            self.message=(f'{direction} {cm:g} cm requested' if action=='distance' else f'Holding {direction}').strip()
+            if action=='hold': self.hold_until=time.monotonic()+.45
         if action=='xy':
             from calibrated_motion import pair
             pair(request.get('delta_mm'))
@@ -225,6 +244,32 @@ class MotorDiagnostics:
                     digest=apply_profile(link,document,True,cancelled)
                     return dict(completed=True,operation='calibrated',applied=digest,status=self.inspect(link),response='Calibration declarations applied; reference invalid.')
                 if action=='reference': point=reference(link,p,request['square'],True,cancelled)
+                elif action in ('distance','hold'):
+                    current=position(link)
+                    deadline=time.monotonic()+30
+                    margin=sum(1/v for v in p['scales'])
+                    if values(link.request('STATUS',timeout=.6)).get('magnet')!='0':
+                        raise ValueError('Jog requires magnet OFF')
+                    # Preflight the entire distance. Serialize shorter controller commands.
+                    if action=='distance':
+                        length=cm*10
+                        end=[x+d*length for x,d in zip(current,direction)]
+                        if not positioning_inside(p,end,margin): raise ValueError('Requested endpoint outside verified travel')
+                        pulses=max(scale*abs(sum(v*d for v,d in zip(row,direction)))*length
+                                   for row,scale in zip(p['map'],p['scales']))
+                        segments=max(1,math.ceil(pulses/32760))
+                        if segments*segment_budget(p,current,[x+d*length/segments for x,d in zip(current,direction)])>=30000000:
+                            raise ValueError('Requested distance exceeds the 30 s budget')
+                    n=0
+                    while True:
+                        if cancelled.is_set() or (action=='hold' and time.monotonic()>=self.hold_until):
+                            raise ValueError('Directional control released or expired')
+                        n+=1
+                        offset=n*(5. if action=='hold' else length/segments)
+                        target=[x+d*offset for x,d in zip(current,direction)]
+                        if not positioning_inside(p,target,margin): raise ValueError('Verified travel boundary reached')
+                        point=move_xy(link,p,target,cancelled,deadline)
+                        if action=='distance' and n==segments: break
                 elif action=='position': point=position(link)
                 else:
                     current=position(link)
@@ -235,7 +280,7 @@ class MotorDiagnostics:
                 if cancelled.is_set(): raise ValueError('Calibrated operation stopped')
                 return dict(completed=True,operation='calibrated',point=point,holding=True,
                             origin=point if action=='reference' else None,
-                            response='Estimated position only. Existing 5 s idle hold still applies.')
+                            response=(f'{direction} {cm:g} cm completed. ' if action=='distance' else '')+'Estimated position only. Existing 5 s idle hold still applies.')
             except BaseException:
                 link.request('STOP',timeout=.6);raise
         self.run_future=self.motion_io.submit(execute)
@@ -243,6 +288,7 @@ class MotorDiagnostics:
     def stop(self, link=None, *, exit_mode=False):
         if not self.owned:
             return
+        self.hold_until=0.
         self.authorized = False
         self.holding=False
         if self.motion: self.motion.invalidate()
@@ -265,6 +311,23 @@ class MotorDiagnostics:
             stopped_status(target)
         self.stop_job = self.stop_io.submit(safe_stop)
 
+    def run_demo(self,request):
+        if (not self.motion or not self.owned or not self.authorized or self.phase!='idle' or self.job or self.run_future
+                or self.stop_job or self.closing or self.holding or request.get('hardware_confirmed') is not True
+                or request.get('identity_confirmed') is not True):
+            raise ValueError('Disable motors, manually align at source, clear all other pieces and explicitly confirm supervised safety')
+        document=self.motion.reload()
+        if not document or demo_requirements(document): raise ValueError('Complete interior positioning and measured magnet pickup/release checks first')
+        self.cancel=threading.Event();cancelled=self.cancel
+        self.run_epoch=self.epoch;self.run_kind='transfer';self.phase='running'
+        self.progress={};self.last_run=None;self.safe_acknowledged=False
+        self.message='Supervised adjacent-square trial; one piece only, no game transaction or automatic verification.'
+        link=self.link
+        def execute():
+            execute_supervised_demo(link,document,request.get('move'),cancelled)
+            return dict(completed=True,operation='supervised_demo',response='Fresh arrival occupancy matched; STOP issued. No verification evidence or game record changed.')
+        self.run_future=self.motion_io.submit(execute)
+
     def run_transfer(self,fen,mask,move,confirmed):
         if (not self.motion or not self.owned or not self.authorized or self.phase!='idle' or self.job or self.run_future
                 or self.stop_job or self.closing or confirmed is not True):
@@ -282,7 +345,14 @@ class MotorDiagnostics:
             return dict(completed=True,operation='transfer',response=f'Fresh occupancy {snapshot:016X} matched; no game record changed.')
         self.run_future=self.motion_io.submit(execute)
 
+    def renew_hold(self):
+        now=time.monotonic()
+        if self.hold_until>now and self.phase=='running' and self.current_action=='hold':
+            self.hold_until=now+.45
+
     def update(self, link):
+        if self.hold_until and time.monotonic()>=self.hold_until:
+            self.stop(link)
         if self.run_future and self.run_future.done():
             job,self.run_future=self.run_future,None
             try:
@@ -291,7 +361,7 @@ class MotorDiagnostics:
                     self.last_run=result; self.progress=result.get('rows',{})
                     self.phase='idle';self.holding=result.get('holding',False);self.safe_acknowledged=not self.holding
                     if self.motion:
-                        if result.get('operation')=='transfer': self.motion.invalidate()
+                        if result.get('operation') in ('transfer','supervised_demo'): self.motion.invalidate()
                         if result.get('applied'): self.motion.applied=result['applied']
                         if 'point' in result: self.motion.estimated_xy=list(result['point'])
                         if result.get('origin') is not None: self.motion.manual_origin=list(result['origin'])
@@ -303,7 +373,7 @@ class MotorDiagnostics:
         if self.phase=='running' and self.run_kind=='motor' and not self.job and time.monotonic()-self.last_progress>.2:
             self.last_progress=time.monotonic()
             self.job=(self.epoch,self.io.submit(self.pulse_status,self.link,self.run_max_sps))
-        elif (self.phase=='running' and self.run_kind=='calibrated' and self.current_action in ('xy','square','origin','position')
+        elif (self.phase=='running' and self.run_kind=='calibrated' and self.current_action in ('xy','square','origin','position','distance','hold')
                 and not self.job and time.monotonic()-self.last_progress>.2):
             self.last_progress=time.monotonic()
             self.job=(self.epoch,self.io.submit(lambda:dict(estimated_position=position(self.link))))

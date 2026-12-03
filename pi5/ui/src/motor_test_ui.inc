@@ -2,7 +2,28 @@ static void button_value(lv_obj_t *, const char *);
 /* Read-only framework; no UI control can enable unverified actuators. */
 static lv_obj_t *motor_summary, *motor_message, *motor_authorize, *motor_stop;
 static lv_obj_t *motor_read, *motor_details;
-static bool motor_details_open;
+static bool motor_details_open, motor_fast, motor_held;
+static int motor_mode; /* Advanced, directional hold, distance */
+static double motor_cm=1.;
+static const char *motor_dirs[]={"Y+","X-","X+","Y-"};
+static bool motor_direction(int i) {
+    return command("{\"cmd\":\"motor_diag_calibrated\",\"action\":\"%s\",\"direction\":\"%s\",\"cm\":%.9g,\"speed\":\"%s\",\"hardware_confirmed\":true}",
+                   motor_mode==1 ? "hold":"distance",motor_dirs[i],motor_cm,motor_fast ? "profile":"start");
+}
+void scb_ui_release_jog(void) {
+    if(motor_held) { motor_held=false; command("{\"cmd\":\"motor_diag_stop\"}"); }
+}
+static void motor_hold_event(lv_event_t *event) {
+    static uint32_t last;
+    lv_event_code_t code=lv_event_get_code(event);
+    if(code==LV_EVENT_PRESSED && !motor_held) {
+        motor_held=motor_direction((int)(intptr_t)lv_event_get_user_data(event));
+        last=lv_tick_get();
+    } else if(code==LV_EVENT_PRESSING && motor_held && lv_tick_elaps(last)>=100) {
+        if(!service_online() || !command("{\"cmd\":\"motor_diag_hold_alive\"}")) scb_ui_release_jog();
+        last=lv_tick_get();
+    } else if(code==LV_EVENT_RELEASED || code==LV_EVENT_PRESS_LOST || code==LV_EVENT_DEFOCUSED) scb_ui_release_jog();
+}
 static int motor_pending_screen = -1;
 static struct { lv_obj_t *panel,*input[4],*keyboard,*error; int operation; UiScreen return_screen; char move[8]; } motor_form;
 static void motor_focus(lv_event_t *event) {
@@ -13,8 +34,8 @@ static void motor_prompt(int operation) {
     if(motor_form.panel) return;
     bool advanced=operation>=7;
     if(operation<6 && !state_flag("$.motor_diagnostics.confirmation_available")) return;
-    if(advanced && operation!=11 && (!state_flag("$.motor_diagnostics.authorized") || !state_flag("$.motor_diagnostics.owned"))) return;
-    if(advanced && operation!=11 && !state_flag("$.motor_diagnostics.confirmation_available")) return;
+    if(advanced && operation<13 && operation!=11 && (!state_flag("$.motor_diagnostics.authorized") || !state_flag("$.motor_diagnostics.owned"))) return;
+    if(advanced && operation<13 && operation!=11 && !state_flag("$.motor_diagnostics.confirmation_available")) return;
     if(operation==11 && !state_flag("$.automated_movement_ready") && !state_flag("$.automated_movement_readiness.can_reference")) return;
     if(operation==6 && (!state_flag("$.motor_diagnostics.last_run.completed") || !state_flag("$.motor_diagnostics.owned"))) {
         label_value(motor_message,"Complete an independent A or B test first; then measure signed X/Y displacement.");return;
@@ -23,9 +44,12 @@ static void motor_prompt(int operation) {
     motor_form.return_screen=current;
     if(operation==11) ui_json_text(&bridge,bridge.state,"$.computer_move",motor_form.move,sizeof(motor_form.move));
     motor_form.panel=box(root(),16,250,688,750,PAPER,12);
-    text(motor_form.panel,operation==6 ? "Record measured displacement" : operation==8 ? "Apply stored measured calibration" : advanced ? "Confirm calibrated mechanical operation" : operation==4 ? "Confirm short magnet pulse" : "Confirm one independent motor jog",16,16,656,24,INK);
+    text(motor_form.panel,operation==13 ? "Set move distance" : operation==14 ? "Align carriage and confirm automatic movement" : operation==6 ? "Record measured displacement" : operation==8 ? "Apply stored measured calibration" : advanced ? "Confirm calibrated mechanical operation" : operation==4 ? "Confirm short magnet pulse" : "Confirm one independent motor jog",16,16,656,24,INK);
     motor_form.error=text(motor_form.panel,operation==6 ?
         "Enter measured signed X/Y mm; one axis must be zero. Verify axis/direction and backlash. Saving does not enable gameplay." :
+        operation==13 ? "Enter centimeters. Select a direction to move." :
+        operation==14 ? "With motors OFF, align at the named square. Confirm current, clearance and cutoff. An eligible pending Stockfish move may start immediately." :
+        operation==12 && state_flag("$.motor_diagnostics.calibrated_motion.positioning_only") ? "Supervised: motors OFF; align carriage at source. One piece only. Verify clear adjacent-square corridor, electrical safety and cutoff. Confirm source alignment; automatic STOP follows." :
         operation==12 ? "Confirm actual piece types/colors match the prepared FEN and the carriage reference is valid. Verify electrical safety, clearance and cutoff. No game record will change." :
         advanced ? "Use only measured stored configuration. Reference: physically align at the named square first. Confirm clearance, 1/16 mode/current and cutoff. No blind homing." :
         "Before confirming: verify actual 1/16 mode, approved current/supply, clear travel and physical cutoff. Issued pulses are not physical motion proof.",16,60,656,20,MUTED);
@@ -34,15 +58,15 @@ static void motor_prompt(int operation) {
     const char *defaults[]={"16","100","200","200"};
     int count=operation==8 ? 0 : operation==9 || operation==6 ? 2 : advanced || operation==4 ? 1 : 4;
     for(int i=0;i<count;++i) {
-        const char *label=operation==6 || operation==9 ? (i ? "Signed Y (mm)" : "Signed X (mm)") : operation==12 ? "Single-piece UCI (e.g. e2e4)" : operation==11 ? "Known square; blank uses held ref" : advanced ? "Known square / target (or origin)" : operation==4 ? "Pulse duration (1..1000 ms)" : labels[i];
+        const char *label=operation==13 ? "Distance (cm)" : operation==6 || operation==9 ? (i ? "Signed Y (mm)" : "Signed X (mm)") : operation==12 ? "Single-piece UCI (e.g. e2e4)" : operation==11 ? "Known square; blank uses held ref" : advanced ? "Known square / target (or origin)" : operation==4 ? "Pulse duration (1..1000 ms)" : labels[i];
         int x=16+(i%2)*336,y=174+(i/2)*104;
         text(motor_form.panel,label,x,y,320,20,INK);
         lv_obj_t *input=lv_textarea_create(motor_form.panel); motor_form.input[i]=input;
         lv_obj_set_pos(input,x,y+28);lv_obj_set_size(input,320,60);
         lv_obj_set_style_text_font(input,font(24),0);
         lv_textarea_set_one_line(input,true);lv_textarea_set_max_length(input,12);
-        bool square_input=operation==7 || operation==10 || operation==11 || operation==12;
-        lv_textarea_set_accepted_chars(input,square_input ? "abcdefghinor12345678" : operation==6 || operation==9 ? "-0123456789." : "0123456789");
+        bool square_input=operation==7 || operation==10 || operation==11 || operation==12 || operation==14;
+        lv_textarea_set_accepted_chars(input,square_input ? "abcdefghinor12345678" : operation==13 ? "0123456789." : operation==6 || operation==9 ? "-0123456789." : "0123456789");
         lv_textarea_set_text(input,advanced || operation==6 ? "" : operation==4 ? "100" : defaults[i]);
         lv_obj_add_event_cb(input,motor_focus,LV_EVENT_FOCUSED,NULL);
         lv_obj_add_event_cb(input,motor_focus,LV_EVENT_CLICKED,NULL);
@@ -53,11 +77,11 @@ static void motor_prompt(int operation) {
         lv_obj_set_align(motor_form.keyboard,LV_ALIGN_TOP_LEFT);
         lv_obj_set_pos(motor_form.keyboard,8,400);lv_obj_set_size(motor_form.keyboard,672,230);
         lv_obj_set_style_text_font(motor_form.keyboard,font(24),0);
-        lv_keyboard_set_mode(motor_form.keyboard,(operation==7 || operation==10 || operation==11 || operation==12) ? LV_KEYBOARD_MODE_TEXT_LOWER : LV_KEYBOARD_MODE_NUMBER);
+        lv_keyboard_set_mode(motor_form.keyboard,(operation==7 || operation==10 || operation==11 || operation==12 || operation==14) ? LV_KEYBOARD_MODE_TEXT_LOWER : LV_KEYBOARD_MODE_NUMBER);
         lv_keyboard_set_textarea(motor_form.keyboard,motor_form.input[0]);
     }
     button(motor_form.panel,"Cancel",16,650,200,64,false,"motor-form-cancel",A_MOTOR_FORM,0,NULL);
-    lv_obj_t *confirm=button(motor_form.panel,operation==6 ? "Confirm measurement & save" : "Confirm safe & run once",232,650,440,64,true,"motor-form-confirm",A_MOTOR_FORM,1,NULL);
+    lv_obj_t *confirm=button(motor_form.panel,operation==13 ? "Set distance" : operation==6 ? "Confirm measurement & save" : "Confirm safe & run once",232,650,440,64,true,"motor-form-confirm",A_MOTOR_FORM,1,NULL);
     lv_obj_set_style_text_font(confirm,font(20),0);
 }
 static void motor_form_action(bool confirm) {
@@ -66,13 +90,26 @@ static void motor_form_action(bool confirm) {
     int op=motor_form.operation,count=op==6 ? 2 : op==4 ? 1 : 4;
     if(op>=7) {
         bool queued=false;
-        if(op==8) queued=command("{\"cmd\":\"motor_diag_calibrated\",\"action\":\"apply\",\"hardware_confirmed\":true}");
+        if(op==13) {
+            const char *raw=lv_textarea_get_text(motor_form.input[0]); char *end;
+            double cm=strtod(raw,&end);
+            if(!*raw || *end || !isfinite(cm) || cm<=0) { label_value(motor_form.error,"Enter positive centimeters."); return; }
+            motor_cm=cm; scb_ui_show(UI_MOTOR_TEST); return;
+        }
+        if(op==14) {
+            const char *name=lv_textarea_get_text(motor_form.input[0]);
+            if(strlen(name)!=2 || name[0]<'a' || name[0]>'h' || name[1]<'1' || name[1]>'8') {
+                label_value(motor_form.error,"Enter the square under the carriage."); return;
+            }
+            queued=command("{\"cmd\":\"game_reference\",\"square\":\"%s\",\"hardware_confirmed\":true}",name);
+        }
+        else if(op==8) queued=command("{\"cmd\":\"motor_diag_calibrated\",\"action\":\"apply\",\"hardware_confirmed\":true}");
         else if(op==12) {
             const char *move=lv_textarea_get_text(motor_form.input[0]);
             if(strlen(move)!=4 || move[0]<'a' || move[0]>'h' || move[2]<'a' || move[2]>'h' || move[1]<'1' || move[1]>'8' || move[3]<'1' || move[3]>'8') {
                 label_value(motor_form.error,"Enter a single-piece UCI move such as e2e4. No captures/promotions.");return;
             }
-            queued=command("{\"cmd\":\"motor_diag_transfer\",\"move\":\"%s\",\"hardware_confirmed\":true,\"identity_confirmed\":true}",move);
+            queued=command("{\"cmd\":\"motor_diag_transfer\",\"move\":\"%s\",\"hardware_confirmed\":true,\"identity_confirmed\":true,\"supervised_demo\":true}",move);
         }
         else if(op==7 || op==10 || op==11) {
             const char *name=lv_textarea_get_text(motor_form.input[0]);
@@ -128,7 +165,7 @@ static void motor_apply_click(lv_event_t *event) { (void)event; motor_prompt(8);
  * Incomplete calibration intentionally does not prevent reading configuration. */
 static const char *motor_read_block_reason(void) {
     if(!service_online()) return "Service disconnected: status unknown; this page remains viewable.";
-    if(!state_flag("$.board_connected")) return "Board disconnected: motor/magnet states unknown. Connect through the existing board connection workflow.";
+    if(!state_flag("$.board_connected")) return "Board disconnected: motor/magnet states unknown. Choose a USB port and tap Connect board.";
     if(state_flag("$.active") || state_flag("$.paused")) return "Active or paused game: view only. End the game before acquiring motor diagnostics.";
     if(state_flag("$.motion_busy") || state_flag("$.motion_active")) return "Movement in progress: no new motor diagnostic session or configuration read.";
     if(state_flag("$.led_diagnostics.owned")) return "LED diagnostics owns the hardware: exit it before reading motor configuration.";
@@ -146,9 +183,10 @@ static const char *motor_read_block_reason(void) {
 static void motor_test_page(void) {
     shell("Motor & Magnet Test", "Isolated status / explicit STOP / no automatic actuation.");
     motor_authorize = motor_details = NULL;
-    motor_summary = text(root(), "Reading controller status...", 32, 270, 656, 24, INK);
+    board_connector(250);
+    motor_summary = text(root(), "Reading controller status...", 32, 318, 656, 24, INK);
     lv_obj_set_style_text_font(motor_summary,font(20),0);
-    lv_obj_set_height(motor_summary, 170);
+    lv_obj_set_height(motor_summary, 124);
     lv_obj_t *messages = box(root(),32,450,656,100,PAPER,0);
     lv_obj_add_flag(messages,LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(messages,LV_DIR_VER);
@@ -170,6 +208,32 @@ static void motor_test_page(void) {
         lv_obj_add_flag(motor_details,LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(motor_details,motor_measure_click,LV_EVENT_CLICKED,NULL);
         lv_obj_add_event_cb(motor_details,motor_apply_click,LV_EVENT_LONG_PRESSED,NULL);
+    } else if(motor_mode) {
+        button(root(),"Manual reference",32,626,320,54,false,"reference",A_MOTOR_RUN,7,NULL);
+        lv_obj_t *speed=button(root(),motor_fast ? "Speed: profile max":"Speed: start rate",368,626,320,54,false,"jog-speed",A_MOTOR_SPEED,0,NULL);
+        lv_obj_set_style_text_font(speed,font(20),0);
+        int y=700;
+        if(motor_mode==2) {
+            const int preset[]={5,10,15,20,30};
+            for(int i=0;i<5;i++) {
+                char caption[20]; snprintf(caption,sizeof(caption),"%g cm",preset[i]/10.);
+                lv_obj_t *b=button(root(),caption,32+i*133,y,126,54,false,"distance-preset",A_MOTOR_CM,preset[i],NULL);
+                lv_obj_set_style_text_font(b,font(20),0);
+            }
+            char caption[64]; snprintf(caption,sizeof(caption),"Distance: %.6g cm (edit)",motor_cm);
+            button(root(),caption,32,y+60,656,54,false,"distance-edit",A_MOTOR_CM,0,NULL);
+            y+=118;
+        }
+        const char *directions[]={"Up Y+","Left X-","Right X+","Down Y-"};
+        const int x[]={253,32,474,253};
+        for(int i=0;i<4;i++) {
+            int by=y+(i==3 ? 106 : i==0 ? 0 : 55);
+            lv_obj_t *b=button(root(),directions[i],x[i],by,212,60,true,"direction",A_MOTOR_DIRECTION,i,NULL);
+            if(motor_mode==1) {
+                lv_obj_remove_flag(b,LV_OBJ_FLAG_PRESS_LOCK);
+                lv_obj_add_event_cb(b,motor_hold_event,LV_EVENT_ALL,(void *)(intptr_t)i);
+            }
+        }
     } else {
         motor_authorize = button(root(), "Authorize future tests: OFF", 32, 628, 656, 56, false,
                                  "motor-authorize", A_MOTOR_AUTHORIZE, 0, NULL);
@@ -186,8 +250,13 @@ static void motor_test_page(void) {
     motor_stop = button(root(), "STOP / disable both motors and magnet", 32, 1020, 656, 80, true,
                         "motor-stop", A_MOTOR_STOP, 0, NULL);
     lv_obj_set_style_text_font(motor_stop, font(24), 0);
-    text(root(), "A/B + magnet: confirm electrical safety/clearance.\nXY/squares: verified calibration + manual reference.\nHoming and piece transfer remain gated.",
-         32, 1130, 656, 20, MUTED);
+    const char *modes[]={"Advanced","Hold to jog","Distance"};
+    for(int i=0;i<3;i++) {
+        lv_obj_t *b=button(root(),modes[i],32+i*223,1110,210,54,motor_mode==i,"motor-mode",A_MOTOR_MODE,i,NULL);
+        lv_obj_set_style_text_font(b,font(20),0);
+    }
+    text(root(),"Press direction to confirm safe current, clear travel and cutoff. Origin returns to manual reference. Hardware homing unavailable.",32,1176,656,20,MUTED);
+    fault_reset_button=button(root(),"Reset fault",436,16,252,56,false,"reset-fault",A_RESET_FAULT,0,NULL);
 }
 static void refresh_motor_test(void) {
     bool owned = state_flag("$.motor_diagnostics.owned");
@@ -203,23 +272,33 @@ static void refresh_motor_test(void) {
     bool current_read=connected && owned && !strcmp(phase,"idle") && !fault[0] && calibration[0];
     const char *reason=motor_read_block_reason();
     bool prompts=state_flag("$.motor_diagnostics.confirmation_available") && !reason;
-    for(unsigned i=0;i<hit_count;++i) if(hits[i].action==A_MOTOR_RUN)
+    for(unsigned i=0;i<hit_count;++i) if(hits[i].action==A_MOTOR_RUN) {
+        if(hits[i].value==12 && state_flag("$.motor_diagnostics.calibrated_motion.positioning_only")) {
+            disable(hits[i].obj,!(prompts && state_flag("$.motor_diagnostics.calibrated_motion.supervised_demo_ready") && !state_flag("$.motor_diagnostics.holding")));
+            continue;
+        }
         disable(hits[i].obj,hits[i].value>=7 ? !(prompts && state_flag("$.motor_diagnostics.calibrated_motion.calibration_ready") && state_flag("$.motor_diagnostics.calibrated_motion.applied") &&
                     (hits[i].value!=12 || (state_flag("$.motor_diagnostics.calibrated_motion.transfer_verified") && state_flag("$.synced"))) &&
                     (hits[i].value==7 || state_flag("$.motor_diagnostics.calibrated_motion.reference_valid"))) :
                 hits[i].value==5 ? !(owned && service_online() && state_flag("$.motor_diagnostics.status.test")) : !prompts);
+    }
     const char *magnet="unknown (no current controller report)";
     char magnet_value[8];
     if(current_read && ui_json_text(&bridge,bridge.state,"$.motor_diagnostics.status.magnet",magnet_value,sizeof(magnet_value)))
         magnet=!strcmp(magnet_value,"0") ? "OFF (last safe read)" : "unknown";
     else if(connected && state_flag("$.board_known") && ui_json_text(&bridge,bridge.state,"$.board_status.magnet",magnet_value,sizeof(magnet_value)))
         magnet=!strcmp(magnet_value,"0") ? "OFF (last STATUS)" : !strcmp(magnet_value,"1") ? "ON (last STATUS)" : "unknown";
-    snprintf(summary, sizeof(summary), "Board: %s\nMotors: %s\nMagnet: %s\nCalibration fields: %s / 127 (declarations)\nMicrosteps (declared): %s\nReference: %s",
-             !service_online() ? "service disconnected" : connected ? "connected" : "disconnected",
-             state_flag("$.motor_diagnostics.holding") ? "enabled / estimated reference; 5 s hold" : current_read ? "disabled / idle (last safe read)" : "unknown; use Read safe status",
-             magnet, current_read ? calibration : "not read",
-             current_read && strcmp(microsteps,"0") && microsteps[0] ? microsteps : "not declared / not read",
-             state_flag("$.motor_diagnostics.calibrated_motion.reference_valid") ? "manual estimate; no encoder" : "invalid; manual alignment required");
+    char square_name[16];
+    if(!ui_json_text(&bridge,bridge.state,"$.motor_diagnostics.calibrated_motion.estimated_square",square_name,sizeof(square_name))) strcpy(square_name,"--");
+    snprintf(summary,sizeof(summary),"Board %s | Calibration %s | Reference %s\nMotors %s | Magnet %s\nPulse-estimated square %s (no encoder)",
+        connected ? "connected":"disconnected",state_flag("$.motor_diagnostics.calibrated_motion.calibration_ready") ? "ready":"blocked",
+        state_flag("$.motor_diagnostics.calibrated_motion.reference_valid") ? "valid":"invalid",
+        !strcmp(phase,"running") ? "diagnostic running" : state_flag("$.motor_diagnostics.holding") ? "holding" : current_read ? "disabled":"unknown",magnet,square_name);
+    for(unsigned h=0;h<hit_count;h++) if(hits[h].action==A_MOTOR_DIRECTION && !motor_held)
+        disable(hits[h].obj,!(prompts && state_flag("$.motor_diagnostics.calibrated_motion.reference_valid") &&
+                               state_flag("$.motor_diagnostics.calibrated_motion.applied")));
+    disable(fault_reset_button,!connected || !fault[0] || state_flag("$.usb_busy"));
+    if(motor_held && (!connected || fault[0] || !owned || !state_flag("$.motor_diagnostics.authorized"))) scb_ui_release_jog();
     label_value(motor_summary, summary);
     char explanation[1024];
     snprintf(explanation,sizeof(explanation),"%s\n%s",reason ? reason : "Read-only diagnostics; opening/calibration viewing never enables actuators.",
@@ -240,6 +319,14 @@ static void refresh_motor_test(void) {
         }
         if(counts[1]>=0) progress_used+=(size_t)snprintf(explanation+progress_used,sizeof(explanation)-progress_used,
             "\n%c req=%" PRId64 " issued=%" PRId64 " left=%" PRId64 " SPS=%" PRId64,'A'+i,counts[0],counts[1],counts[2],counts[3]);
+    }
+    if(progress_used<sizeof(explanation) && fault[0])
+        progress_used+=(size_t)snprintf(explanation+progress_used,sizeof(explanation)-progress_used,"\nFault: %s",fault);
+    for(int i=0; i<24 && progress_used<sizeof(explanation); i++) {
+        char key[96],missing[80];
+        snprintf(key,sizeof(key),"$.motor_diagnostics.calibrated_motion.missing_verification[%d]",i);
+        if(!ui_json_text(&bridge,bridge.state,key,missing,sizeof(missing))) break;
+        progress_used+=(size_t)snprintf(explanation+progress_used,sizeof(explanation)-progress_used,"%s%s",i ? ", ":"\nRequired: ",missing);
     }
     label_value(motor_message, explanation);
     if(motor_details) {

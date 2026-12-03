@@ -21,6 +21,7 @@ void scb_ui_text_input(const char *value);
 void scb_ui_backspace(void);
 void scb_ui_submit(void);
 void scb_ui_tick(void);
+void scb_ui_release_jog(void);
 #ifdef SCB_UI_DEVELOPER_TOOLS
 void scb_ui_write_hotspots(FILE *output);
 bool scb_ui_smoke_test(void);

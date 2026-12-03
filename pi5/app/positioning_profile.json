@@ -1,0 +1,93 @@
+{
+  "kinematics": "cartesian",
+  "scales": [
+    1170.2857142857142,
+    1170.2857142857142
+  ],
+  "map": [
+    [
+      0,
+      -1
+    ],
+    [
+      1,
+      0
+    ]
+  ],
+  "microsteps": 16,
+  "square_spacing_mm": [
+    15,
+    15
+  ],
+  "a1_xy_mm": [
+    0,
+    0
+  ],
+  "board_axes": [
+    [
+      1,
+      0
+    ],
+    [
+      0,
+      1
+    ]
+  ],
+  "limits_mm": [
+    [
+      -20,
+      133
+    ],
+    [
+      -1.5,
+      106.5
+    ]
+  ],
+  "speed_mm_s": 8.5449,
+  "acceleration_mm_s2": 4.1016,
+  "pulse_profile": [
+    6000,
+    10000,
+    4800
+  ],
+  "pickup_us": null,
+  "release_us": null,
+  "reference_settle_us": 1000000,
+  "transfer": {
+    "piece_radii_mm": {
+      "p": 5,
+      "n": 5,
+      "b": 5,
+      "r": 5,
+      "q": 5,
+      "k": 5
+    },
+    "carriage_radius_mm": 10,
+    "clearance_mm": null,
+    "magnetic_clearance_mm": null,
+    "planner_margin_mm": null,
+    "exclusion_zones_mm": null,
+    "timing_us": {
+      "prepare": null,
+      "snapshot": null,
+      "magnet_on": null,
+      "magnet_off": null,
+      "scheduler_margin": null,
+      "segment_overhead": null
+    }
+  },
+  "positioning_only": true,
+  "positioning_limits_mm": [
+    [
+      0,
+      105
+    ],
+    [
+      5,
+      100
+    ]
+  ],
+  "positioning_error_mm": null,
+  "stopping_clearance_mm": null,
+  "parameter_status": "Provisional shifted-board travel/interior limits and scales; theoretical speed/acceleration ceilings; unverified 1-second reference settling candidate."
+}

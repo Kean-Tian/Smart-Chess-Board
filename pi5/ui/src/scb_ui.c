@@ -29,7 +29,7 @@ typedef enum {
     A_LED_OPEN, A_LED_START, A_LED_PAUSE, A_LED_RESUME, A_LED_STOP, A_LED_RESTART,
     A_LED_COLOR, A_LED_SQUARE, A_LED_CLEAR, A_LED_PATTERN, A_MOTOR_OPEN, A_MOTOR_STOP, A_MOTOR_AUTHORIZE,
     A_MOTOR_STATUS, A_MOTOR_DETAILS,
-    A_MOTOR_RUN, A_MOTOR_FORM,
+    A_MOTOR_RUN, A_MOTOR_FORM, A_MOTOR_MODE, A_MOTOR_SPEED, A_MOTOR_CM, A_MOTOR_DIRECTION, A_GAME_STOP,
     A_POSITION_KIND, A_CUSTOM_PIECE, A_CUSTOM_SQUARE, A_CUSTOM_CLEAR,
     A_CUSTOM_VALIDATE, A_PRESET_LOAD, A_FEN_APPLY, A_CUSTOM_PAGE,
     A_PRESET_SAVE, A_PRESET_SECTION, A_PRESET_RENAME, A_PRESET_DELETE, A_PRESET_SUBMIT, A_PRESET_CANCEL
@@ -568,9 +568,12 @@ static void active_game(void) {
         guidance_buttons[2] = button(info, "Human Player Guidance: OFF", 24, 184, 608, 48, false,
                                      "game-guidance-human", A_GUIDANCE, 2, NULL);
         lv_obj_set_style_text_font(guidance_buttons[2], font(20), 0);
-        automation_setting = button(info, "Automated Movement: OFF", 24, 248, 608, 48, false,
+        automation_setting = button(info, "Automated Movement: OFF", 24, 248, 360, 48, false,
                                     "game-automated-movement", A_AUTOMATED_MOVEMENT, 0, NULL);
         lv_obj_set_style_text_font(automation_setting, font(20), 0);
+        automatic_button=button(info,"Align for auto",394,248,238,48,false,"game-reference",A_EXECUTE_COMPUTER,14,NULL);
+        lv_obj_set_style_text_font(automatic_button,font(20),0);
+        button(root(),"STOP motion",400,16,288,56,true,"stop-motion",A_GAME_STOP,0,NULL);
         automation_notice = text(root(), "Manual execution.", 32, 904, 656, 20, MUTED);
     } else {
         for(int i = 0; i < 2; ++i) {
@@ -616,18 +619,21 @@ static int diagnostic_square(int row, int column) {
      * 传感器 O 的实物屏幕位置不变，只改编号及棋子赋值。 */
     return (7-row)*8+column;
 }
-static void diagnostics(void) {
-    /* 固定实物显示方向：横轴 a-h、纵轴从下到上 1-8。 */
-    shell("Board / Sensor Test", "Live occupancy only / piece types are not detected.");
+static void board_connector(int y) {
     port_dropdown = lv_dropdown_create(root());
-    lv_obj_set_pos(port_dropdown, 32, 270);
-    lv_obj_set_size(port_dropdown, 432, 72);
+    lv_obj_set_pos(port_dropdown, 32, y);
+    lv_obj_set_size(port_dropdown, 432, 56);
     lv_obj_set_style_text_font(port_dropdown, font(24), 0);
     lv_dropdown_set_options(port_dropdown, "No USB serial ports");
     lv_obj_add_event_cb(port_dropdown, dropdown_event, LV_EVENT_VALUE_CHANGED, NULL);
     port_options[0] = '\0';
-    connection_button = button(root(), "Connect", 480, 270, 208, 72, true, "connect-board", A_CONNECT, 0, NULL);
+    connection_button = button(root(), "Connect", 480, y, 208, 56, true, "connect-board", A_CONNECT, 0, NULL);
     lv_obj_set_style_text_font(connection_button, font(24), 0);
+}
+static void diagnostics(void) {
+    /* 固定实物显示方向：横轴 a-h、纵轴从下到上 1-8。 */
+    shell("Board / Sensor Test", "Live occupancy only / piece types are not detected.");
+    board_connector(270);
     text(root(), "O occupied / blank empty / ? unknown", 32, 358, 432, 20, MUTED);
     for(int r = 0; r < 8; ++r) {
         char rank[2] = {(char)('8'-r), 0};
@@ -685,6 +691,7 @@ static void coaching_page(void) {
 }
 static void instructions(void) {
     shell("Computer move", "Follow the steps on the physical board.");
+    button(root(),"STOP motion",400,16,288,56,true,"stop-motion",A_GAME_STOP,0,NULL);
     char move[8];
     ui_json_text(&bridge, bridge.state, "$.computer_move", move, sizeof(move));
     snprintf(config.instruction_move, sizeof(config.instruction_move), "%s", move);
@@ -991,7 +998,7 @@ static void refresh_live(void) {
         disable(coaching_retry, !online || !active || paused || !state_flag("$.coaching_enabled") || !state_flag("$.synced") || state_flag("$.thinking"));
         button_value(coaching_retry, problem[0] ? "Retry AI advice" : "Request AI advice");
     }
-    if(current == UI_BOARD_SETUP || current == UI_DIAGNOSTICS) {
+    if(current == UI_BOARD_SETUP || current == UI_DIAGNOSTICS || current == UI_MOTOR_TEST) {
         char options[sizeof(port_options)] = "", path[80], port[128];
         int count = 0;
         for(int i = 0; i < 8; ++i) {
@@ -1125,11 +1132,17 @@ static void refresh_live(void) {
     if(current == UI_REVIEW && error[0]) label_value(review_move, error);
     if(automation_setting) {
         button_value(automation_setting, state_flag("$.automated_movement") ? "Automated Movement: ON" : "Automated Movement: OFF");
-        disable(automation_setting, !online || !active || state_flag("$.motion_setting_locked"));
+        disable(automation_setting, !online || !active || (!state_flag("$.automated_movement") && state_flag("$.motion_setting_locked")));
+        disable(automatic_button, !online || paused || !state_flag("$.automated_movement") || state_flag("$.motion_busy") ||
+                !state_flag("$.automated_movement_readiness.can_reference") || !state_flag("$.synced"));
     }
-    if(automation_notice)
-        label_value(automation_notice, state_flag("$.automated_movement") && !state_flag("$.automated_movement_ready") ?
-                    "Not ready. Use manual computer-move instructions." : "Manual execution.");
+    if(automation_notice) {
+        char stage[512];
+        ui_json_text(&bridge,bridge.state,"$.automated_movement_status",stage,sizeof(stage));
+        label_value(automation_notice,stage);
+        if(stage[0] && (state_flag("$.automated_movement") || state_flag("$.motion_busy")))
+            snprintf(message,sizeof(message),"%.210s\n%.250s",stage,bridge.error);
+    }
     char board_fault[256];
     if((current == UI_BOARD_SETUP || current == UI_GAME || current == UI_DIAGNOSTICS || current == UI_INSTRUCTIONS) && ui_json_text(&bridge, bridge.state, "$.fault", board_fault, sizeof(board_fault)) && board_fault[0])
         snprintf(message, sizeof(message), "Fault: %.150s. Resolve it; Board Test > Reset fault, then Resume.", board_fault);
@@ -1264,13 +1277,24 @@ static void click(lv_event_t *event) {
         case A_SCAN: command("{\"cmd\":\"scan\"}"); break;
         case A_RESET_FAULT: command("{\"cmd\":\"reset_fault\"}"); break;
         case A_EXECUTE_COMPUTER: {
-            motor_prompt(11);
+            motor_prompt(hit.value==14 ? 14 : 11);
             break;
         }
         case A_SQUARE: config.selected_square = (int)hit.value; refresh_live(); break;
+        case A_GAME_STOP: command("{\"cmd\":\"motion_stop\"}"); break;
+        case A_MOTOR_MODE:
+            motor_mode=(int)hit.value; motor_details_open=false; scb_ui_show(UI_MOTOR_TEST); break;
+        case A_MOTOR_SPEED: motor_fast=!motor_fast; scb_ui_show(UI_MOTOR_TEST); break;
+        case A_MOTOR_CM:
+            if(hit.value) { motor_cm=hit.value/10.; scb_ui_show(UI_MOTOR_TEST); }
+            else motor_prompt(13);
+            break;
+        case A_MOTOR_DIRECTION:
+            if(motor_mode==2) motor_direction((int)hit.value);
+            break;
         case A_MOTOR_OPEN:
             /* Navigation never grants diagnostic ownership or actuation rights. */
-            motor_details_open = false;
+            motor_details_open = false; motor_mode=0;
             if(!state_flag("$.motor_diagnostics.owned") && !motor_read_block_reason())
                 command("{\"cmd\":\"motor_diag_enter\"}");
             scb_ui_show(UI_MOTOR_TEST);
@@ -1365,6 +1389,7 @@ static void click(lv_event_t *event) {
 }
 void scb_ui_show(UiScreen screen) {
     /* 页面编号相当于路由，决定调用哪个页面创建函数。 */
+    if(current==UI_MOTOR_TEST) scb_ui_release_jog();
     if(current == UI_MOTOR_TEST && screen != current) {
         if(motor_pending_screen < 0 && state_flag("$.motor_diagnostics.owned"))
             command("{\"cmd\":\"motor_diag_exit\"}");

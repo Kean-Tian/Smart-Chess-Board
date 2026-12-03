@@ -198,7 +198,15 @@ static int run_window(bool fullscreen, bool input_test) {
         /* 一轮依次处理输入、后台消息和绘图，不在这里等待 Stockfish。 */
         SDL_Event event;
         while(SDL_PollEvent(&event)) {
-            if(event.type == SDL_WINDOWEVENT) pixels_dirty = true;
+            if(event.type == SDL_WINDOWEVENT) {
+                pixels_dirty = true;
+                if(event.window.event==SDL_WINDOWEVENT_FOCUS_LOST || event.window.event==SDL_WINDOWEVENT_LEAVE ||
+                   event.window.event==SDL_WINDOWEVENT_HIDDEN) {
+                    scb_ui_release_jog();
+                    pressed=false;
+                    lv_indev_read(input);
+                }
+            }
             if(event.type == SDL_QUIT || (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE))
                 running = false;
             if(event.type == SDL_TEXTINPUT) scb_ui_text_input(event.text.text);
