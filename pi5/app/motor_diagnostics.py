@@ -53,7 +53,7 @@ class MotorDiagnostics:
         if status.get('test')=='1':
             test=link.request('MTEST_STATUS',timeout=.6)
             capability=values(test)
-            if (test.kind!='STATUS' or capability.get('available')!='1' or capability.get('limit')!='10000'
+            if (test.kind!='STATUS' or capability.get('available')!='1' or capability.get('limit') not in ('10000','65535')
                     or any(capability.get(k)!='0' for k in ('enabled','busy','failed'))):
                 raise ValueError('GPTimer diagnostic capability unavailable')
             status['reference_profile'] = capability.get('reference') == '1'
@@ -105,9 +105,9 @@ class MotorDiagnostics:
                 any(isinstance(v,bool) or not isinstance(v,int) for v in steps+[start,maximum,acceleration])):
             raise ValueError('Use integer pulse counts and profile values')
         if (not any(steps) or any(abs(v)>32768 for v in steps) or
-                not 1<=start<=maximum<=10000 or not 1<=acceleration<=1000000 or
+                not 1<=start<=maximum<=65535 or not 1<=acceleration<=1000000 or
                 max(abs(v) for v in steps)/start+.1>=29):
-            raise ValueError('Bounds: <=32768 pulses, 1..10000 SPS, acceleration 1..1000000, conservative duration <29 s')
+            raise ValueError('Bounds: <=32768 pulses, 1..65535 SPS, acceleration 1..1000000, conservative duration <29 s')
 
     @staticmethod
     def pulse_status(link, max_sps=10000):
@@ -147,7 +147,10 @@ class MotorDiagnostics:
             if sum(bool(v) for v in steps)!=1:
                 raise ValueError('Reference profile requires exactly one motor')
             profile=[6000,12000,4800]
-        elif kind=='motor': self.validate(steps,*profile)
+        elif kind=='motor':
+            self.validate(steps,*profile)
+            limit=int(values(self.link.request('MTEST_STATUS',timeout=.6)).get('limit','0'))
+            if profile[1]>limit: raise ValueError('Requested rate exceeds installed firmware capability; update firmware')
         elif kind=='magnet':
             ms=request.get('duration_ms')
             if isinstance(ms,bool) or not isinstance(ms,int) or not 1<=ms<=1000: raise ValueError('Magnet pulse must be 1..1000 ms')
@@ -156,7 +159,7 @@ class MotorDiagnostics:
         self.run_epoch=self.epoch; self.phase='running'; self.safe_acknowledged=False
         self.last_run=None; self.progress={}
         self.message='One bounded diagnostic request. Issued pulses do not prove physical movement.'
-        self.run_max_sps=12000 if reference_profile else 10000
+        self.run_max_sps=profile[1] if kind=='motor' else 10000
         def execute():
             try:
                 stopped_status(link)
@@ -182,7 +185,7 @@ class MotorDiagnostics:
                         if cancelled.is_set() or time.monotonic()>=self.hold_until: raise ValueError('Direction released')
                         link.request('ARM',timeout=.6)
                     if reply.kind!='DONE': raise ValueError('No pulse-completion DONE')
-                    rows=self.pulse_status(link,12000 if reference_profile else 10000)
+                    rows=self.pulse_status(link,profile[1])
                     if any(rows[a]['issued']!=abs(steps[i]) or rows[a]['requested']!=steps[i] or rows[a]['busy'] for i,a in enumerate(('A','B'))):
                         raise ValueError('Completed pulse counts do not match request')
                     result=dict(completed=True,steps=steps,issued=[rows[a]['issued'] for a in ('A','B')],profile=profile,rows=rows,response=reply.payload)

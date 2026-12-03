@@ -54,7 +54,7 @@ static void motor_prompt(int operation) {
         advanced ? "Use only measured stored configuration. Reference: physically align at the named square first. Confirm clearance, 1/16 mode/current and cutoff. No blind homing." :
         "Before confirming: verify actual 1/16 mode, approved current/supply, clear travel and physical cutoff. Issued pulses are not physical motion proof.",16,60,656,20,MUTED);
     lv_obj_set_height(motor_form.error,100);
-    const char *labels[]={"STEP pulses","Start STEP/s","Max STEP/s (<=10000)","Acceleration STEP/s2"};
+    const char *labels[]={"STEP pulses","Start STEP/s","Max STEP/s","Acceleration STEP/s2"};
     const char *defaults[]={"8192","6000","10000","4800"};
     int count=operation==8 ? 0 : operation==9 || operation==6 ? 2 : advanced || operation==4 ? 1 : 4;
     for(int i=0;i<count;++i) {

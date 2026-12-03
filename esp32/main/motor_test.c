@@ -14,7 +14,7 @@ bool scb_test_valid(const ScbTestPlan *p) {
     if (p->reference_profile && (p->coordinated || p->magnet_hold ||
         p->start!=6000 || p->maximum!=12000 || p->acceleration!=4800 ||
         (!!p->steps[0]+!!p->steps[1])!=1)) return false;
-    if (!p->start || p->maximum < p->start || p->maximum > (p->reference_profile ? 12000U : SCB_TEST_MAX_SPS) ||
+    if (!p->start || p->maximum < p->start || p->maximum > (p->reference_profile ? 12000U : p->coordinated ? 10000U : SCB_TEST_MAX_SPS) ||
         !p->acceleration || p->acceleration > 1000000U || (!p->steps[0] && !p->steps[1])) return false;
     for (unsigned i=0;i<2;++i) {
         if (p->steps[i] < -SCB_TEST_MAX_STEPS || p->steps[i] > SCB_TEST_MAX_STEPS) return false;

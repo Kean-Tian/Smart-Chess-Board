@@ -2,7 +2,7 @@
 #define SCB_MOTOR_TEST_H
 #include <stdbool.h>
 #include <stdint.h>
-#define SCB_TEST_MAX_SPS 10000U
+#define SCB_TEST_MAX_SPS 65535U /* maximum squared speed fits uint32_t */
 #define SCB_TEST_MAX_STEPS 32768
 #define SCB_TEST_WAKE_US 100000U
 typedef struct { int32_t steps[2]; uint32_t start, maximum, acceleration;

@@ -408,7 +408,7 @@ static void command(ScbCore *c, char *line, int64_t now) {
     if (!strcmp(cmd,"MTEST_STATUS") && n==1) {
         ScbTestState s;
         bool available=c->io.test_state && c->io.test_state(c->io.ctx,&s);
-        emit(c,"STATUS %u available=%u enabled=%u busy=%u failed=%u limit=10000 reference=1",id,
+        emit(c,"STATUS %u available=%u enabled=%u busy=%u failed=%u limit=65535 reference=1",id,
              available,available && s.enabled,available && (s.busy[0]||s.busy[1]),available && s.failed);
         return;
     }
