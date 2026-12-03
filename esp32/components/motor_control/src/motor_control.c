@@ -23,10 +23,10 @@ static bool config_valid(const ScbMotorConfig *c) {
         if (!positive(c->steps_per_mm[i]) || !isfinite(c->min_mm[i]) ||
             !isfinite(c->max_mm[i]) || c->min_mm[i] >= c->max_mm[i]) return false;
         for (unsigned j = 0; j < 2; ++j) {
-            if (c->cartesian_axes && i!=j) {
-                if (c->map[i][j]!=0) return false;
-            } else if (c->map[i][j] != 1 && c->map[i][j] != -1) return false;
+            if (c->map[i][j]!=1 && c->map[i][j]!=-1 &&
+                !(c->cartesian_axes && c->map[i][j]==0)) return false;
         }
+        if (c->cartesian_axes && (c->map[i][0]!=0)+(c->map[i][1]!=0)!=1) return false;
     }
     return c->map[0][0] * c->map[1][0] + c->map[0][1] * c->map[1][1] == 0;
 }

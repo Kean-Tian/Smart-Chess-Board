@@ -103,6 +103,19 @@ class ProfileTests(unittest.TestCase):
                 p=profile();p['map']=[[x,0],[0,y]];validate_profile(p)
                 self.assertEqual(pulse_target(p,(1,2),(0,0)),(10*x,24*y))
                 self.assertEqual(pulse_target(p,(0,2),(0,0)),(0,24*y))
+    def test_measured_swapped_axis_calibration(self):
+        p=profile();p.update(map=[[0,-1],[1,0]],scales=[8192/7,8192/7],square_spacing_mm=[15,15],pulse_profile=[6000,10000,4800])
+        validate_profile(p)
+        for steps,dx,dy,axis,row in [([8192,0],0,-7,'Y',[0,-1]),([-8192,0],0,7,'Y',[0,-1]),
+                                    ([0,8192],7,0,'X',[1,0]),([0,-8192],-7,0,'X',[1,0])]:
+            run=dict(completed=True,steps=steps,issued=[abs(n) for n in steps],profile=p['pulse_profile'])
+            record=measurement(run,dx,dy,True)
+            self.assertEqual(record['axis'],axis);self.assertEqual(record['axis_map_candidate'],row)
+            self.assertEqual(record['steps_per_mm'],8192/7)
+            self.assertFalse(record['automated_movement_ready'])
+            self.assertEqual(pulse_target(p,(dx,dy),(0,0)),tuple(steps))
+        for invalid in ([[0,1],[0,-1]],[[1,0],[-1,0]],[[0,0],[1,0]],[[1,1],[1,-1]]):
+            with self.assertRaises(ValueError): validate_profile(dict(p,map=invalid))
     def test_legacy_corexy_profile_and_firmware_cannot_be_applied(self):
         p=profile();p.pop('kinematics');p['map']=[[1,1],[1,-1]]
         with self.assertRaises(ValueError): validate_profile(p)

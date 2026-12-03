@@ -42,7 +42,7 @@ static bool power_off(ScbCore *c) {
 }
 
 static ScbMotorResult motor_initialize(ScbCore *c, int64_t now) {
-    c->motor_config.cartesian_axes=true; /* Production: independent A=X, B=Y lead screws. */
+    c->motor_config.cartesian_axes=true; /* Independent lead screws; runtime axis assignment. */
     const ScbMotorPins pins = {.step = {SCB_PIN_X_STEP, SCB_PIN_Y_STEP},
         .dir = {SCB_PIN_X_DIR, SCB_PIN_Y_DIR}, .enable = SCB_PIN_MOTOR_EN};
     return scb_motor_init(&c->motor, (ScbMotorIo){c->io.ctx, c->io.write},
@@ -271,7 +271,8 @@ static bool configure_motor(ScbCore *c, char **args, unsigned n, unsigned id, in
     for (unsigned i = 1; i < n; ++i) if (!number(args[i], &v[i-1])) goto bad;
     unsigned field = 0;
     if (!strcmp(cmd, "MOTOR_MAP") && n == 5) {
-        if ((v[0]!=1 && v[0]!=-1) || v[1]!=0 || v[2]!=0 || (v[3]!=1 && v[3]!=-1)) goto bad;
+        for (unsigned i=0;i<4;++i) if (v[i]!=-1 && v[i]!=0 && v[i]!=1) goto bad;
+        if (fabs(v[0])+fabs(v[1])!=1 || fabs(v[2])+fabs(v[3])!=1 || v[0]*v[2]+v[1]*v[3]!=0) goto bad;
         for (unsigned i = 0; i < 4; ++i) c->motor_config.map[i/2][i%2] = (int)v[i];
         field = 1;
     } else if (!strcmp(cmd, "MOTOR_SCALE") && n == 3 && v[0] > 0 && v[1] > 0) {

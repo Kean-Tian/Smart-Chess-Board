@@ -20,20 +20,22 @@ def measurement(run, dx, dy, confirmed):
     if abs(dx)+abs(dy)==0:
         raise ValueError('Zero displacement cannot calibrate steps/mm; inspect for stall/backlash')
     a,b=run['steps']
-    if bool(a)==bool(b): raise ValueError('Measure A/X or B/Y independently before calibrating')
-    displacement,cross_axis=(dx,dy) if a else (dy,dx)
-    if displacement==0 or cross_axis!=0:
-        raise ValueError('Independent lead screws require A to move X only and B to move Y only; verify the axis and record cross-axis motion separately')
+    if bool(a)==bool(b): raise ValueError('Measure motor A or B independently before calibrating')
+    if dx!=0 and dy!=0:
+        raise ValueError('Independent lead screws require displacement on exactly one axis')
+    axis=0 if dx!=0 else 1
+    displacement=(dx,dy)[axis]
     n=run['issued'][0 if a else 1]
     if not n: raise ValueError('No issued pulses are available')
     direction=1 if (a or b)>0 else -1
     axis_direction=(1 if displacement>0 else -1)*direction
     return dict(motor='A' if a else 'B', direction=direction,
-                kinematics='cartesian',axis='X' if a else 'Y',
+                kinematics='cartesian',axis='XY'[axis],
                 issued_pulses=n, delta_x_mm=dx, delta_y_mm=dy,
                 steps_per_mm=n/abs(displacement), units='emitted STEP pulses/mm',
                 direction_observation=[1 if dx>0 else -1 if dx<0 else 0,1 if dy>0 else -1 if dy<0 else 0],
                 axis_direction_candidate=axis_direction,
+                axis_map_candidate=[axis_direction if i==axis else 0 for i in range(2)],
                 profile=run['profile'], microsteps=16, hardware_confirmation='operator declared',
                 verification='operator measured independent axis; direction/backlash review required',
                 automated_movement_ready=False, timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat())

@@ -25,7 +25,7 @@ static void motor_prompt(int operation) {
     motor_form.panel=box(root(),16,250,688,750,PAPER,12);
     text(motor_form.panel,operation==6 ? "Record measured displacement" : operation==8 ? "Apply stored measured calibration" : advanced ? "Confirm calibrated mechanical operation" : operation==4 ? "Confirm short magnet pulse" : "Confirm one independent motor jog",16,16,656,24,INK);
     motor_form.error=text(motor_form.panel,operation==6 ?
-        "Signed mm: A moves X only; B moves Y only. Verify B/Y and both directions for backlash. Saving does not enable gameplay." :
+        "Enter measured signed X/Y mm; one axis must be zero. Verify axis/direction and backlash. Saving does not enable gameplay." :
         operation==12 ? "Confirm actual piece types/colors match the prepared FEN and the carriage reference is valid. Verify electrical safety, clearance and cutoff. No game record will change." :
         advanced ? "Use only measured stored configuration. Reference: physically align at the named square first. Confirm clearance, 1/16 mode/current and cutoff. No blind homing." :
         "Before confirming: verify actual 1/16 mode, approved current/supply, clear travel and physical cutoff. Issued pulses are not physical motion proof.",16,60,656,20,MUTED);

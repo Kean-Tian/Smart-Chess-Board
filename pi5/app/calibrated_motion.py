@@ -41,10 +41,10 @@ def validate_profile(data):
     pair(p.get('a1_xy_mm'))
     mapping=p.get('map');axes=p.get('board_axes')
     if (not isinstance(mapping,list) or len(mapping)!=2 or any(not isinstance(row,list) or len(row)!=2 for row in mapping)
-            or any(isinstance(v,bool) for row in mapping for v in row)
-            or mapping[0][0] not in (-1,1) or mapping[1][1] not in (-1,1)
-            or mapping[0][1]!=0 or mapping[1][0]!=0):
-        raise ValueError('Independent axes require map [[X direction,0],[0,Y direction]], directions +/-1')
+            or any(isinstance(v,bool) or v not in (-1,0,1) for row in mapping for v in row)
+            or any(sum(abs(v) for v in row)!=1 for row in mapping)
+            or sum(mapping[0][i]*mapping[1][i] for i in range(2))!=0):
+        raise ValueError('Independent axes require one +/-1 per motor row and one motor per X/Y axis')
     if (not isinstance(axes,list) or len(axes)!=2 or any(not isinstance(row,list) or len(row)!=2 for row in axes)
             or any(isinstance(v,bool) or v not in (-1,0,1) for row in axes for v in row)
             or any(sum(abs(v) for v in row)!=1 for row in axes)
@@ -332,7 +332,7 @@ def execute_transfer(link,document,fen,move,mask,cancelled,*,reference_square=No
 
 
 def template():
-    return dict(kinematics='cartesian',scales=[None,None],map=[[None,0],[0,None]],microsteps=16,
+    return dict(kinematics='cartesian',scales=[None,None],map=[[None,None],[None,None]],microsteps=16,
         square_spacing_mm=[None,None],a1_xy_mm=[None,None],board_axes=[[None,None],[None,None]],
         limits_mm=[[None,None],[None,None]],speed_mm_s=None,acceleration_mm_s2=None,
         pulse_profile=[None,None,None],pickup_us=None,release_us=None,reference_settle_us=None,

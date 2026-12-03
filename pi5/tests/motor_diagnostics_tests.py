@@ -334,7 +334,7 @@ class IntegratedDiagnosticsTests(unittest.TestCase):
     def test_invalid_storage_preserved_and_measurement_rejects_nonphysical_inputs(self):
         self.ready()
         run=dict(completed=True,steps=[16,0],issued=[16,0],profile=[100,200,200])
-        for dx,dy in ((0,0),(1,1),(0,1),(float('nan'),1),(True,1)):
+        for dx,dy in ((0,0),(1,1),(float('nan'),1),(True,1)):
             with self.assertRaises(ValueError): measurement(run,dx,dy,True)
         path=self.core.motor_diagnostics.calibration.path
         path.write_text('invalid file')

@@ -23,13 +23,13 @@ typedef struct {
     bool (*write)(void *, unsigned pin, bool high);
 } ScbMotorIo;
 typedef struct {
-    /* Opt-in independent lead screws: A=X, B=Y; diagonal map signs only.
+    /* Opt-in independent lead screws: runtime X/Y assignment and signs.
      * Zero-initialized standalone users retain the original CoreXY model. */
     bool cartesian_axes;
     /* Signed CoreXY mapping, including motor order and electrical DIR polarity:
      * A = steps_per_mm[0] * (map[0][0]*X + map[0][1]*Y), likewise B.
-     * CoreXY: coefficients +/-1, orthogonal rows. Cartesian: diagonal +/-1,
-     * off-diagonal zero, so A depends only on X and B only on Y.
+     * CoreXY: coefficients +/-1, orthogonal rows. Cartesian: one +/-1 per row,
+     * one motor per X/Y axis; axis assignment may be swapped.
      * There is deliberately no default mapping or mechanical calibration.
      */
     int map[2][2];
@@ -67,7 +67,7 @@ ScbMotorResult scb_motor_position(const ScbMotor *, double *x_mm, double *y_mm);
 ScbMotorResult scb_motor_profile(ScbMotor *, double speed_mm_s, double acceleration_mm_s2);
 ScbMotorResult scb_motor_move_to(ScbMotor *, double x_mm, double y_mm, int64_t now_us);
 /* Relative A/B motor steps for independent-driver tests; still requires reference
- * and checks Cartesian limits. A-only changes X in Cartesian mode, both in CoreXY.
+ * and checks Cartesian limits. A-only changes its configured Cartesian axis, both coordinates in CoreXY.
  */
 ScbMotorResult scb_motor_move_motors(ScbMotor *, int32_t a_steps, int32_t b_steps, int64_t now_us);
 ScbMotorResult scb_motor_tick(ScbMotor *, int64_t now_us);

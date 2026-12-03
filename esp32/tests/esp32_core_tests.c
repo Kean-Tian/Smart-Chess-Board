@@ -442,11 +442,11 @@ static void test_timer_diagnostics(void) {
     scb_core_tick(&c,100002);assert(!c.magnet && !c.armed && f.pins[SCB_PIN_MOTOR_EN]);
 }
 static void test_cartesian_runtime_mapping(void) {
-    for(int x=-1;x<=1;x+=2) for(int y=-1;y<=1;y+=2) {
+    for(unsigned swap=0;swap<2;++swap) for(int x=-1;x<=1;x+=2) for(int y=-1;y<=1;y+=2) {
         ScbCore c;Fake f;timer_init(&c,&f);configure(&c);char command[128];
         cmd(&c,"@2147483647 MOTION_CAPS\n",1001);
         contains(&f,"STATUS 2147483647 coordinated=1 transfer=1 axes=xy");contains(&f,"hold_us=5000000\n");
-        snprintf(command,sizeof(command),"MOTOR_MAP %d 0 0 %d\nMOTOR_SCALE 10 12\nPING\nARM\nMOTOR_ENABLE CONFIRM\nMOTOR_REFERENCE 0 0\n",x,y);
+        snprintf(command,sizeof(command),"MOTOR_MAP %d %d %d %d\nMOTOR_SCALE 10 12\nPING\nARM\nMOTOR_ENABLE CONFIRM\nMOTOR_REFERENCE 0 0\n",swap ? 0 : x,swap ? x : 0,swap ? y : 0,swap ? 0 : y);
         cmd(&c,command,1100);
         cmd(&c,"MOTOR_COORD 1 1 5 60 100 CONFIRM\n",2000);
         assert(c.motor.config.cartesian_axes && c.moving);
@@ -455,12 +455,12 @@ static void test_cartesian_runtime_mapping(void) {
         scb_core_tick(&c,3000);double px,py;
         assert(scb_motor_position(&c.motor,&px,&py)==SCB_MOTOR_OK && px==1 && py==1);
         cmd(&c,"MOTOR_COORD 1 0 5 60 100 CONFIRM\n",4000);
-        assert(f.diagnostic.plan.steps[0]==0 && f.diagnostic.plan.steps[1]==-12*y);
-        for(unsigned i=0;i<12;++i) (void)scb_test_alarm(&f.diagnostic,0);
-        scb_core_tick(&c,5000);assert(f.x_pulses==10 && f.y_pulses==24);
+        assert(f.diagnostic.plan.steps[0]==(swap ? -10*x : 0) && f.diagnostic.plan.steps[1]==(swap ? 0 : -12*y));
+        for(unsigned i=0;i<(swap ? 10U : 12U);++i) (void)scb_test_alarm(&f.diagnostic,0);
+        scb_core_tick(&c,5000);assert(f.x_pulses==(swap ? 20U : 10U) && f.y_pulses==(swap ? 12U : 24U));
         cmd(&c,"MOTOR_COORD 0 0 5 60 100 CONFIRM\n",6000);
-        assert(f.diagnostic.plan.steps[0]==-10*x && f.diagnostic.plan.steps[1]==0);
-        for(unsigned i=0;i<10;++i) (void)scb_test_alarm(&f.diagnostic,0);
+        assert(f.diagnostic.plan.steps[0]==(swap ? 0 : -10*x) && f.diagnostic.plan.steps[1]==(swap ? -12*y : 0));
+        for(unsigned i=0;i<(swap ? 12U : 10U);++i) (void)scb_test_alarm(&f.diagnostic,0);
         scb_core_tick(&c,7000);
         assert(scb_motor_position(&c.motor,&px,&py)==SCB_MOTOR_OK && px==0 && py==0);
         cmd(&c,"STOP\nMOTOR_MAP 1 1 1 -1\n",8000);
