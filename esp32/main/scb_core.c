@@ -51,6 +51,8 @@ static ScbMotorResult motor_initialize(ScbCore *c, int64_t now) {
 
 /* Stop actuators, invalidate position and report the failure. */
 void scb_core_fault(ScbCore *c, const char *reason) {
+    c->diagnostic_deadline=0;
+    ++c->diagnostic_generation;
     bool interrupted = c->moving;
     unsigned id = c->move_id;
     if (!power_off(c)) reason = "GPIO";
@@ -412,6 +414,21 @@ static void command(ScbCore *c, char *line, int64_t now) {
              available,available && s.enabled,available && (s.busy[0]||s.busy[1]),available && s.failed);
         return;
     }
+    if (!strcmp(cmd,"MTEST_BUDGET") && n==2) {
+        long ms;
+        if (!integer(args[1],1,30000,&ms)) goto bad_args;
+        if (c->moving || c->magnet || c->diagnostic_deadline || c->fault[0]) { reply(c,"ERR",id,"BUSY"); return; }
+        c->diagnostic_deadline=now+ms*1000;
+        reply(c,"ACK",id,cmd);return;
+    }
+    if (!strcmp(cmd,"MTEST_POSITION") && n==1) {
+        ScbTestState s;
+        if (!c->io.test_state || !c->io.test_state(c->io.ctx,&s)) { reply(c,"ERR",id,"UNAVAILABLE"); return; }
+        emit(c,"STATUS %u a=%lld b=%lld busy=%u failed=%u boot=%u generation=%u fault=%s",id,
+             (long long)s.position[0],(long long)s.position[1],s.busy[0]||s.busy[1],
+             s.failed || c->fault[0],c->diagnostic_boot,c->diagnostic_generation,c->fault[0] ? c->fault : "NONE");
+        return;
+    }
     if (!strcmp(cmd,"MTEST_AXIS") && n==2 && (!strcmp(args[1],"A")||!strcmp(args[1],"B"))) {
         ScbTestState s; unsigned i=!strcmp(args[1],"B");
         if (!c->io.test_state || !c->io.test_state(c->io.ctx,&s)) { reply(c,"ERR",id,"UNAVAILABLE"); return; }
@@ -419,7 +436,7 @@ static void command(ScbCore *c, char *line, int64_t now) {
              (long)s.requested[i],s.issued[i],(unsigned)abs(s.requested[i])-s.issued[i],s.speed[i],
              s.requested[i]>0 ? 1 : s.requested[i]<0 ? -1 : 0,s.busy[i]); return;
     }
-    if (!strcmp(cmd,"MOTOR_TEST") && n==8) {
+    if ((!strcmp(cmd,"MOTOR_TEST") || !strcmp(cmd,"MTEST_RETURN")) && n==8) {
         if (!require_armed(c,id,now)) return;
         if (c->magnet || c->motor.enabled || c->snapshot_pending) { reply(c,"ERR",id,"BUSY"); return; }
         long v[5];
@@ -428,6 +445,10 @@ static void command(ScbCore *c, char *line, int64_t now) {
         for(unsigned i=0;i<5;++i) if(!integer(args[i+1],-1000000,1000000,&v[i])) goto bad_args;
         ScbTestPlan p={.steps={(int32_t)v[0],(int32_t)v[1]},.start=(uint32_t)v[2],
                       .maximum=(uint32_t)v[3],.acceleration=(uint32_t)v[4],.reference_profile=reference};
+        if (!strcmp(cmd,"MTEST_RETURN")) {
+            if (reference) goto bad_args;
+            p.coordinated=true;
+        }
         if (!scb_test_valid(&p)) goto bad_args;
         if (!c->io.test_start || !c->io.test_state || !c->io.test_stop) { reply(c,"ERR",id,"UNAVAILABLE"); return; }
         if (!power_off(c)) { scb_core_fault(c,"GPIO"); return; }
@@ -458,6 +479,7 @@ static void command(ScbCore *c, char *line, int64_t now) {
         reply(c, "ACK", id, cmd); return;
     }
     if ((!strcmp(cmd, "STOP") || !strcmp(cmd, "DISARM")) && n == 1) {
+        c->diagnostic_deadline=0;
         bool busy = c->moving; unsigned old = c->move_id;
         if (!power_off(c)) { scb_core_fault(c, "GPIO"); reply(c, "ERR", id, "GPIO"); return; }
         c->armed = c->moving = false;
@@ -702,6 +724,7 @@ void scb_core_feed(ScbCore *c, const void *bytes, size_t len, int64_t now) {
 
 /* Cooperative single-owner Cartesian advancement; no delays or catch-up bursts. */
 static bool motion_watchdogs(ScbCore *c, int64_t now) {
+    if(c->diagnostic_deadline && now>=c->diagnostic_deadline) { scb_core_fault(c,"HOMING_TIMEOUT");return false; }
     if(c->transfer_deadline && now>=c->transfer_deadline) { scb_core_fault(c,"TRANSFER_TIMEOUT");return false; }
     if ((c->armed || c->moving || c->magnet) && now - c->last_ping >= SCB_LINK_TIMEOUT_US) {
         scb_core_fault(c, "LINK_TIMEOUT"); return false;

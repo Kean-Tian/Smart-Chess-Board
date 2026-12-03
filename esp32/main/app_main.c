@@ -8,6 +8,7 @@
 #include "esp_log.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
+#include "esp_random.h"
 #include "esp_heap_caps.h"
 #include "soc/soc_caps.h"
 #include "freertos/FreeRTOS.h"
@@ -244,6 +245,7 @@ void app_main(void) {
         scb_core_fault(&core, "INIT");
         for (;;) vTaskDelay(pdMS_TO_TICKS(1000));
     }
+    core.diagnostic_boot = esp_random();
     /* Single-owner control runs on S3 core 1; workers never mutate ScbCore. */
     configASSERT(xTaskCreatePinnedToCore(control_task, "scb_control", 8192, NULL, 10, NULL, 1) == pdPASS);
 }

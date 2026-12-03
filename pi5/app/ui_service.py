@@ -484,6 +484,10 @@ class UiCore:
             if self.job:
                 raise ValueError("Wait for board I/O to finish")
             diagnostic.refresh()
+        elif cmd == "motor_diag_invalidate_home":
+            diagnostic.home.invalidate()
+        elif cmd in {"motor_diag_home", "motor_diag_set_home"}:
+            diagnostic.home_action(set_home=cmd == "motor_diag_set_home")
         elif cmd == "motor_diag_run":
             if self.job:
                 raise ValueError("Wait for board I/O to finish")

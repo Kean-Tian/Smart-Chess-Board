@@ -3,6 +3,7 @@
 Reuses UiCore's serial owner, ordinary I/O executor and priority STOP executor.
 Authorization opens prompts only; every physical request needs safety confirmation.
 """
+from diagnostic_home import DiagnosticHome
 from ui_hardware import stopped_status, values
 import math
 import threading
@@ -16,6 +17,8 @@ class MotorDiagnostics:
         self.io, self.stop_io = io, stop_io
         self.motion_io, self.calibration = motion_io or io, calibration
         self.motion=motion;self.holding=False
+        self.home = DiagnosticHome()
+        self.home_checked_at=0.
         self.run_future = None
         self.cancel = threading.Event()
         self.last_run = None
@@ -84,6 +87,7 @@ class MotorDiagnostics:
         if self.owned:
             raise ValueError('Exit the current motor diagnostic session first')
         self.epoch += 1
+        self.home.invalidate()
         if self.motion:
             self.motion.observe(link);self.motion.reload()
         self.last_run=None; self.progress={}
@@ -207,6 +211,18 @@ class MotorDiagnostics:
                 raise
         self.run_future=self.motion_io.submit(execute)
 
+    def home_action(self, set_home=False):
+        if (not self.owned or not self.authorized or self.phase!='idle' or self.job
+                or self.run_future or self.stop_job or self.closing):
+            raise ValueError('Wait for stationary diagnostic readiness')
+        if set_home:
+            self.home.register(self.link)
+            return
+        if self.home.reference is None: raise ValueError('Set Home required')
+        self.cancel=threading.Event()
+        self.run_kind='home';self.run_epoch=self.epoch;self.phase='running'
+        self.run_future=self.motion_io.submit(self.home.run,self.link,self.cancel)
+
     def save_measurement(self,request):
         if not self.calibration: raise ValueError('Calibration storage unavailable')
         if self.phase!='idle' or not self.owned or self.run_future: raise ValueError('Wait for safe completion before recording calibration')
@@ -217,6 +233,7 @@ class MotorDiagnostics:
         return record
 
     def run_calibrated(self,request):
+        self.home.invalidate()
         if (not self.motion or not self.owned or not self.authorized or self.phase!='idle' or self.job
                 or self.run_future or self.stop_job or self.closing or request.get('hardware_confirmed') is not True):
             raise ValueError('Authorize diagnostics and explicitly confirm hardware safety first')
@@ -322,10 +339,12 @@ class MotorDiagnostics:
                 except Exception:
                     if not self.run_future.done(): raise ValueError('Diagnostic worker still pending; ownership retained')
             stopped_status(target)
+            if self.home.reference is not None: self.home.read(target)
             return self.inspect(target) if self.simple_session and not self.closing else None
         self.stop_job = self.stop_io.submit(safe_stop)
 
     def run_demo(self,request):
+        self.home.invalidate()
         if (not self.motion or not self.owned or not self.authorized or self.phase!='idle' or self.job or self.run_future
                 or self.stop_job or self.closing or self.holding or request.get('hardware_confirmed') is not True
                 or request.get('identity_confirmed') is not True):
@@ -343,6 +362,7 @@ class MotorDiagnostics:
         self.run_future=self.motion_io.submit(execute)
 
     def run_transfer(self,fen,mask,move,confirmed):
+        self.home.invalidate()
         if (not self.motion or not self.owned or not self.authorized or self.phase!='idle' or self.job or self.run_future
                 or self.stop_job or self.closing or confirmed is not True):
             raise ValueError('Explicit safety confirmation and exclusive idle diagnostics required')
@@ -384,7 +404,12 @@ class MotorDiagnostics:
                     self.message='DONE: issued pulses complete; physical displacement unverified. '+result.get('response','')
             except Exception as exc:
                 if self.run_epoch==self.epoch:
+                    self.home.invalidate()
                     self.blocked_reason=str(exc); self.stop(link)
+        if self.owned and self.phase=='idle' and self.home.reference is not None and not self.job and not self.run_future and not self.stop_job and time.monotonic()-self.home_checked_at>.5:
+            self.home_checked_at=time.monotonic()
+            try: self.home.read(self.link)
+            except Exception: self.home.invalidate()
         if self.phase=='running' and self.run_kind=='motor' and not self.job and time.monotonic()-self.last_progress>.2:
             self.last_progress=time.monotonic()
             self.job=(self.epoch,self.io.submit(self.pulse_status,self.link,self.run_max_sps))
@@ -393,6 +418,7 @@ class MotorDiagnostics:
             self.last_progress=time.monotonic()
             self.job=(self.epoch,self.io.submit(lambda:dict(estimated_position=position(self.link))))
         if self.owned and link is not self.link and not self.stop_job:
+            self.home.invalidate()
             self.link = link
             self.stop(link, exit_mode=True)
         if self.job and self.job[1].done():
@@ -416,6 +442,7 @@ class MotorDiagnostics:
                                     if status.get('test')=='1' else 'Not ready: measured calibration, hardware and path verification are required.')
             except Exception as exc:
                 if epoch == self.epoch:
+                    self.home.invalidate()
                     self.blocked_reason = str(exc)
                     self.stop(link)
         if self.stop_job and self.stop_job.done():
@@ -430,10 +457,11 @@ class MotorDiagnostics:
                 if self.closing:
                     self.owned = False
             except Exception as exc:
+                self.home.invalidate()
                 self.phase, self.message = 'error', f'Safe shutdown unverified: {exc}. Check outputs physically.'
 
     def state(self):
-        return dict(owned=self.owned, closing=self.closing, phase=self.phase,
+        return dict(home_valid=self.home.reference is not None, homing_status=self.home.status, homing_duration=self.home.duration, owned=self.owned, closing=self.closing, phase=self.phase,
                     authorized=self.authorized, actuation_ready=False,
                     confirmation_available=self.owned and self.authorized and self.phase=='idle' and self.status.get('test')=='1' and not self.closing and not self.run_future and not self.job,
                     progress=self.progress, last_run=self.last_run,

@@ -183,6 +183,9 @@ static const char *motor_read_block_reason(void) {
 
 static uint32_t motor_setup_at;
 static void motor_simple_run(int op) {
+    if(op==16 || op==17) {
+        command("{\"cmd\":\"%s\"}",op==16 ? "motor_diag_home" : "motor_diag_set_home"); return;
+    }
     if(op==5) { command("{\"cmd\":\"motor_diag_stop\"}"); return; }
     if(op==4) { command("{\"cmd\":\"motor_diag_run\",\"operation\":\"magnet\",\"duration_ms\":1000,\"hardware_confirmed\":true}"); return; }
     motor_prompt(op);
@@ -191,6 +194,7 @@ static void motor_test_page(void) {
     shell("Motor & Magnet Test","");
     board_connector(250);
     motor_summary=text(root(),"",32,320,656,24,INK);
+    if(motor_mode) lv_obj_set_height(motor_summary,60);
     motor_message=text(root(),"",32,385,656,20,MUTED);
     lv_obj_set_height(motor_message,100);
     button(root(),"Advanced",32,490,320,64,motor_mode==0,"advanced",A_MOTOR_MODE,0,NULL);
@@ -200,8 +204,10 @@ static void motor_test_page(void) {
         for(int i=0;i<4;i++) button(root(),labels[i],32+i%2*336,590+i/2*100,320,80,false,"motor",A_MOTOR_RUN,i,NULL);
     } else {
         char caption[48]; snprintf(caption,sizeof(caption),"Speed: %u STEP/s",motor_speed);
-        lv_obj_t *speed=button(root(),caption,32,820,212,64,false,"direction-speed",A_MOTOR_SPEED,0,NULL);
+        lv_obj_t *speed=button(root(),caption,32,880,320,64,false,"direction-speed",A_MOTOR_SPEED,0,NULL);
         lv_obj_set_style_text_font(speed,font(20),0);
+        button(root(),"Home",253,680,212,90,true,"home",A_MOTOR_RUN,16,NULL);
+        button(root(),"Set Home",368,880,320,64,false,"set-home",A_MOTOR_RUN,17,NULL);
         const char *labels[]={"Up","Left","Right","Down"};
         const int x[]={253,32,474,253},y[]={580,680,680,780};
         for(int i=0;i<4;i++) {
@@ -210,9 +216,9 @@ static void motor_test_page(void) {
             lv_obj_add_event_cb(b,motor_hold_event,LV_EVENT_ALL,(void *)(intptr_t)i);
         }
     }
-    button(root(),"Magnet ON",32,900,320,72,false,"magnet-on",A_MOTOR_RUN,4,NULL);
-    button(root(),"Magnet OFF",368,900,320,72,false,"magnet-off",A_MOTOR_RUN,5,NULL);
-    motor_stop=button(root(),"STOP",32,1010,656,90,true,"motor-stop",A_MOTOR_STOP,0,NULL);
+    button(root(),"Magnet ON",32,motor_mode ? 956 : 900,320,72,false,"magnet-on",A_MOTOR_RUN,4,NULL);
+    button(root(),"Magnet OFF",368,motor_mode ? 956 : 900,320,72,false,"magnet-off",A_MOTOR_RUN,5,NULL);
+    motor_stop=button(root(),"STOP",32,motor_mode ? 1040 : 1010,656,90,true,"motor-stop",A_MOTOR_STOP,0,NULL);
     fault_reset_button=button(root(),"Reset fault",32,1130,656,64,false,"reset-fault",A_RESET_FAULT,0,NULL);
 }
 static void refresh_motor_test(void) {
@@ -228,7 +234,16 @@ static void refresh_motor_test(void) {
        lv_tick_elaps(motor_setup_at)>500) {
         motor_setup_at=lv_tick_get(); command("{\"cmd\":\"motor_diag_setup\"}");
     }
-    label_value(motor_summary,connected ? "Board connected":"Board disconnected");
+    if(motor_mode) {
+        char status[96],duration[32],summary[256];
+        ui_json_text(&bridge,bridge.state,"$.motor_diagnostics.homing_status",status,sizeof(status));
+        ui_json_text(&bridge,bridge.state,"$.motor_diagnostics.homing_duration",duration,sizeof(duration));
+        char elapsed[32]="--";
+        if(duration[0] && strcmp(duration,"null")) snprintf(elapsed,sizeof(elapsed),"%.2f",strtod(duration,NULL));
+        snprintf(summary,sizeof(summary),"Home Reference: %s (estimated)\n%s | Last: %s s",
+            state_flag("$.motor_diagnostics.home_valid") ? "Valid" : "Invalid",status,elapsed);
+        label_value(motor_summary,summary);
+    } else label_value(motor_summary,connected ? "Board connected":"Board disconnected");
     label_value(motor_message,fault[0] ? fault : !strcmp(phase,"running") ? "Moving / diagnostic active" : ready ? "Ready" : message);
     for(unsigned i=0;i<hit_count;i++) {
         if(hits[i].action==A_MOTOR_RUN || !strcmp(hits[i].id,"direction"))
