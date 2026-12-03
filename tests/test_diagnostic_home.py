@@ -23,7 +23,8 @@ class Link:
         if command.startswith('MTEST_RETURN'):
             a, b = map(int, command.split()[1:3])
             assert abs(a) <= 32768 and abs(b) <= 32768
-            assert command.split()[4] == '10000'
+            assert int(command.split()[3]) == min(3000,int(command.split()[4]))
+            assert int(command.split()[4]) <= 10000
             if self.interrupt:
                 self.position[0] += a // 2
                 self.position[1] += b // 2
@@ -50,6 +51,15 @@ class HomeTests(unittest.TestCase):
                 self.run_home()
                 self.assertEqual(self.link.position, [0, 0])
                 self.assertEqual(self.home.status, 'Homing Completed')
+    def test_selected_home_maximum_caps_start(self):
+        for maximum in (1000,3000,10000,20000):
+            self.link.position = [100,-100]
+            self.link.commands.clear()
+            self.home.run(self.link,self.cancel,lambda: self.link.clock,maximum=maximum)
+            command=next(c for c in self.link.commands if c.startswith('MTEST_RETURN'))
+            self.assertEqual(command.split()[3:6],
+                             [str(min(3000,maximum)),str(min(10000,maximum)),'4800'])
+
     def test_already_home(self):
         self.run_home()
         self.assertFalse(any(c.startswith('MTEST_RETURN') for c in self.link.commands))
@@ -102,10 +112,10 @@ class HomeTests(unittest.TestCase):
 
 
 class ImmediateExecutor:
-    def submit(self, fn, *args):
+    def submit(self, fn, *args, **kwargs):
         from concurrent.futures import Future
         future = Future()
-        try: future.set_result(fn(*args))
+        try: future.set_result(fn(*args, **kwargs))
         except BaseException as exc: future.set_exception(exc)
         return future
 

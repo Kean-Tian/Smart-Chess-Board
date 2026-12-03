@@ -7,7 +7,7 @@ static unsigned motor_speed=10000;
 
 static bool motor_direction(int i) {
     /* One uninterrupted diagnostic, bounded by both pulses and duration. */
-    unsigned start=motor_speed<6000 ? motor_speed : 6000;
+    unsigned start=motor_speed<3000 ? motor_speed : 3000;
     int pulses=start>32768/28 ? 32768 : (int)start*28;
     const int a[]={-pulses,0,0,pulses},b[]={0,-pulses,pulses,0};
     return command("{\"cmd\":\"motor_diag_run\",\"steps\":[%d,%d],\"start\":%u,\"maximum\":%u,\"acceleration\":4800,\"hold\":true,\"hardware_confirmed\":true}",a[i],b[i],start,motor_speed);
@@ -56,7 +56,7 @@ static void motor_prompt(int operation) {
         "Before confirming: verify actual 1/16 mode, approved current/supply, clear travel and physical cutoff. Issued pulses are not physical motion proof.",16,60,656,20,MUTED);
     lv_obj_set_height(motor_form.error,100);
     const char *labels[]={"STEP pulses","Start STEP/s","Max STEP/s","Acceleration STEP/s2"};
-    const char *defaults[]={"8192","6000","10000","4800"};
+    const char *defaults[]={"8192","3000","10000","4800"};
     int count=operation==8 ? 0 : operation==9 || operation==6 ? 2 : advanced || operation==4 ? 1 : 4;
     for(int i=0;i<count;++i) {
         const char *label=operation==15 ? "Speed (STEP/s)" : operation==6 || operation==9 ? (i ? "Signed Y (mm)" : "Signed X (mm)") : operation==12 ? "Single-piece UCI (e.g. e2e4)" : operation==11 ? "Known square; blank uses held ref" : advanced ? "Known square / target (or origin)" : operation==4 ? "Pulse duration (1..1000 ms)" : labels[i];
@@ -185,7 +185,7 @@ static const char *motor_read_block_reason(void) {
 static uint32_t motor_setup_at;
 static void motor_simple_run(int op) {
     if(op==16 || op==17) {
-        command("{\"cmd\":\"%s\"}",op==16 ? "motor_diag_home" : "motor_diag_set_home"); return;
+        command("{\"cmd\":\"%s\",\"maximum\":%u}",op==16 ? "motor_diag_home" : "motor_diag_set_home",motor_speed); return;
     }
     if(op==5) { command("{\"cmd\":\"motor_diag_stop\"}"); return; }
     if(op==4) { command("{\"cmd\":\"motor_diag_run\",\"operation\":\"magnet\",\"duration_ms\":1000,\"hardware_confirmed\":true}"); return; }

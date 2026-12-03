@@ -14,7 +14,7 @@ int main(void) {
  const unsigned maxima[]={3000,6000,10000,12000,15000,20000};
  for(unsigned axis=0;axis<2;++axis) for(unsigned sign=0;sign<2;++sign)
  for(unsigned k=0;k<sizeof(maxima)/sizeof(maxima[0]);++k) {
-  unsigned maximum=maxima[k],start=maximum<6000 ? maximum : 6000;
+  unsigned maximum=maxima[k],start=maximum<3000 ? maximum : 3000;
   ScbTestMotor m={.write=write_pin,.delay=delay,.step={35,37},.dir={34,36},.enable=38,.magnet=33};
   ScbTestPlan p={.start=start,.maximum=maximum,.acceleration=4800};
   p.steps[axis]=sign ? -32768 : 32768;

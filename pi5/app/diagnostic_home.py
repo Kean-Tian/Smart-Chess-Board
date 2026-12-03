@@ -31,7 +31,7 @@ class DiagnosticHome:
         self.reference = self.read(link)
         self.status = 'Home Set (estimated)'
 
-    def run(self, link, cancelled, now=time.monotonic):
+    def run(self, link, cancelled, now=time.monotonic, *, maximum=10000):
         started = now()
         deadline = started + 30
         self.status = 'Homing'
@@ -43,6 +43,10 @@ class DiagnosticHome:
                 raise ValueError('Homing Stopped')
             return link.request(command, timeout=min(remaining, 30 if wait_done else .6), wait_done=wait_done)
         try:
+            if isinstance(maximum,bool) or not isinstance(maximum,int) or not 1<=maximum<=65535:
+                raise ValueError('Invalid homing maximum rate')
+            maximum=min(maximum,10000)  # Preserve the existing coordinated-motion limit.
+            start=min(3000,maximum)
             if self.reference is None:
                 raise ValueError('Set Home required')
             target = self.reference
@@ -62,10 +66,11 @@ class DiagnosticHome:
                     self.status = 'Homing Completed'
                     return dict(completed=True, operation='home', response=self.status)
                 # Proportional bounded segments preserve simultaneous A/B return.
-                count = max(1, (max(map(abs, delta)) + 32767) // 32768)
+                bound=min(32768,start*28)
+                count = max(1, (max(map(abs, delta)) + bound-1) // bound)
                 steps = [int(v / count) for v in delta]
                 request('ARM')
-                reply = request(f'MTEST_RETURN {steps[0]} {steps[1]} 6000 10000 4800 0 CONFIRM16', True)
+                reply = request(f'MTEST_RETURN {steps[0]} {steps[1]} {start} {maximum} 4800 0 CONFIRM16', True)
                 if reply.kind != 'DONE': raise ValueError('Missing homing completion')
         except BaseException as exc:
             self.duration = now() - started

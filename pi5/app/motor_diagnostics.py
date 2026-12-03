@@ -157,7 +157,7 @@ class MotorDiagnostics:
                 maximum=profile[1]
                 if isinstance(maximum,bool) or not isinstance(maximum,int):
                     raise ValueError('Use an integer direction speed')
-                profile=[min(6000,maximum),maximum,4800]
+                profile=[min(3000,maximum),maximum,4800]
             self.validate(steps,*profile)
             if hold and sum(bool(v) for v in steps)!=1:
                 raise ValueError('Direction control requires exactly one motor')
@@ -219,7 +219,7 @@ class MotorDiagnostics:
                 raise
         self.run_future=self.motion_io.submit(execute)
 
-    def home_action(self, set_home=False):
+    def home_action(self, set_home=False, maximum=10000):
         if (not self.owned or not self.authorized or self.phase!='idle' or self.job
                 or self.run_future or self.stop_job or self.closing):
             raise ValueError('Wait for stationary diagnostic readiness')
@@ -229,7 +229,7 @@ class MotorDiagnostics:
         if self.home.reference is None: raise ValueError('Set Home required')
         self.cancel=threading.Event()
         self.run_kind='home';self.run_epoch=self.epoch;self.phase='running'
-        self.run_future=self.motion_io.submit(self.home.run,self.link,self.cancel)
+        self.run_future=self.motion_io.submit(self.home.run,self.link,self.cancel,maximum=maximum)
 
     def save_measurement(self,request):
         if not self.calibration: raise ValueError('Calibration storage unavailable')

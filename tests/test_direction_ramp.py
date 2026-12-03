@@ -48,9 +48,9 @@ class DirectionTests(unittest.TestCase):
             diagnostic.enter(link)
             diagnostic.update(link)
             diagnostic.home_action(True)
-            for maximum, axis, sign in ((3000,0,1),(10000,0,-1),(12000,1,1),(15000,1,-1),(20000,0,1)):
+            for maximum, axis, sign in ((1000,0,1),(10000,0,-1),(12000,1,1),(15000,1,-1),(20000,0,1)):
                 link.started.clear();link.released.clear();link.sent.clear()
-                steps = [0,0];steps[axis] = sign*32768
+                steps = [0,0];steps[axis] = sign*min(32768,min(3000,maximum)*28)
                 # Model the old client's constant-rate payload: service also normalizes it.
                 diagnostic.run(dict(steps=steps,start=maximum,maximum=maximum,
                                     acceleration=1,hold=True,hardware_confirmed=True))
@@ -62,7 +62,7 @@ class DirectionTests(unittest.TestCase):
                 self.assertEqual(link.sent, before)  # No position/progress queries or new commands.
                 requests = [c for c in link.sent if c.startswith('MOTOR_TEST')]
                 self.assertEqual(len(requests), 1)
-                self.assertEqual(requests[0].split()[3:6], [str(min(6000,maximum)),str(maximum),'4800'])
+                self.assertEqual(requests[0].split()[3:6], [str(min(3000,maximum)),str(maximum),'4800'])
                 self.assertEqual(link.sent.count('ARM'), 1)
                 diagnostic.stop(link)
                 diagnostic.update(link)
