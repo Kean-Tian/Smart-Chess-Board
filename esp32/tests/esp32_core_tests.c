@@ -467,6 +467,21 @@ static void test_cartesian_runtime_mapping(void) {
         contains(&f,"INVALID_CALIBRATION");assert(!c.motor.referenced && f.pins[SCB_PIN_MOTOR_EN]);
     }
 }
+static void test_positioning_without_transfer_timing(void) {
+    ScbCore c;Fake f;timer_init(&c,&f);
+    /* Software fixture: verified interior bounds, no invented pickup/release timing. */
+    cmd(&c,"MOTOR_MAP 0 -1 1 0\nMOTOR_SCALE 10 10\nMOTOR_LIMITS 1 10 1 10\nMOTOR_PROFILE 10 20\nMOTOR_MICROSTEPS 16\nMOTOR_GEOMETRY 1 1 0 0\n",1000);
+    assert(c.calibration_fields==63 && c.motor.initialized);
+    cmd(&c,"PING\nARM\nMOTOR_ENABLE CONFIRM\nMOTOR_REFERENCE 2 2\n@120 MOTOR_COORD 3 2 5 60 100 CONFIRM\n",2000);
+    assert(c.moving && !c.magnet && f.diagnostic.plan.steps[0]==0 && f.diagnostic.plan.steps[1]==10);
+    for(unsigned i=0;i<10;++i) (void)scb_test_alarm(&f.diagnostic,0);
+    scb_core_tick(&c,3000);contains(&f,"DONE 120 COORDINATED");
+    cmd(&c,"@121 MOTION_BEGIN 1000 CONFIRM\n@122 MAGNET ON\n",4000);
+    contains(&f,"ERR 121 CALIBRATION_REQUIRED");contains(&f,"ERR 122 MOTOR_ACTIVE");assert(!c.magnet);
+    unsigned edges=f.x_pulses+f.y_pulses;
+    cmd(&c,"@123 MOTOR_COORD 0 0 5 60 100 CONFIRM\n",5000);
+    assert(f.x_pulses+f.y_pulses==edges && !c.moving && f.pins[SCB_PIN_MOTOR_EN]);
+}
 static void test_calibrated_timer_motion(void) {
     ScbCore c;Fake f;timer_init(&c,&f);configure(&c);
     cmd(&c,"MOTOR_SCALE 10 12\nPING\nARM\nMOTOR_ENABLE CONFIRM\nMOTOR_REFERENCE 0 0\n",1100);
@@ -500,6 +515,7 @@ static void test_calibrated_timer_motion(void) {
     assert(!strcmp(c.fault,"LIMIT") && !c.motor.referenced);contains(&f,"QUANTIZATION_MARGIN");
 }
 int main(void) {
+    test_positioning_without_transfer_timing();
     test_cartesian_runtime_mapping();
     test_calibrated_timer_motion();
     test_timer_diagnostics();

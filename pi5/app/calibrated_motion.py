@@ -19,6 +19,8 @@ from ui_hardware import values, stopped_status, fresh_snapshot
 
 BASE_CHECKS=('electrical','calibration','direction_mapping','travel_limits','motor_profile')
 TRANSFER_CHECKS=BASE_CHECKS+('reference_alignment','coordinated_motion','path_clearance','magnet','timing','piece_transfer')
+POSITIONING_CHECKS=BASE_CHECKS+('reference_settling','interior_travel')
+EVIDENCE_CHECKS=tuple(dict.fromkeys(TRANSFER_CHECKS+POSITIONING_CHECKS))
 
 
 def number(value, positive=False):
@@ -35,6 +37,7 @@ def pair(value,positive=False):
 def validate_profile(data):
     if not isinstance(data,dict): raise ValueError('A measured motion profile is required')
     p=copy.deepcopy(data)
+    if not isinstance(p.get('positioning_only',False),bool): raise ValueError('positioning_only must be boolean')
     if p.get('kinematics')!='cartesian':
         raise ValueError('Independent Cartesian calibration required; legacy CoreXY profiles need remeasurement and new evidence')
     for key in ('scales','square_spacing_mm'): pair(p.get(key),True)
@@ -55,6 +58,16 @@ def validate_profile(data):
     for row in limits:
         pair(row)
         if row[0]>=row[1]: raise ValueError('Travel limits must be increasing')
+    interior=p.get('positioning_limits_mm')
+    if p.get('positioning_only') and interior is not None:
+        if not isinstance(interior,list) or len(interior)!=2: raise ValueError('Two verified interior axis ranges required')
+        for i,row in enumerate(interior):
+            pair(row)
+            if not limits[i][0]<=row[0]<row[1]<=limits[i][1]: raise ValueError('Interior positioning range must lie within physical travel')
+    if p.get('positioning_only'):
+        for key in ('positioning_error_mm','stopping_clearance_mm'):
+            v=p.get(key)
+            if v is not None and number(v)<0: raise ValueError('Positioning error/stop margins must be measured nonnegative values')
     for key in ('speed_mm_s','acceleration_mm_s2'): number(p.get(key),True)
     profile=p.get('pulse_profile')
     if not isinstance(profile,list) or len(profile)!=3 or any(isinstance(v,bool) or not isinstance(v,int) for v in profile):
@@ -64,12 +77,13 @@ def validate_profile(data):
     if p.get('microsteps')!=16 or isinstance(p.get('microsteps'),bool): raise ValueError('Confirm actual 1/16 driver wiring')
     for key,limit in (('pickup_us',5000000),('release_us',30000000),('reference_settle_us',5000000)):
         v=p.get(key)
+        if p.get('positioning_only') and v is None: continue
         if isinstance(v,bool) or not isinstance(v,int) or not 0<=v<limit: raise ValueError('Explicit bounded settling times required')
     q=sum(1/v for v in p['scales'])
     if not math.isfinite(q): raise ValueError('Motor scale cannot represent bounded coordinates')
     for i in range(64):
         xy=square_xy(p,chr(97+i%8)+str(1+i//8))
-        if not inside(p,xy,q): raise ValueError('All square centres need measured travel and quantization clearance')
+        if not inside(p,xy,0 if p.get('positioning_only') else q): raise ValueError('All square centres need measured travel and quantization clearance')
         pulse_target(p,xy,p['a1_xy_mm'])
     return p
 
@@ -78,14 +92,46 @@ def fingerprint(profile):
     return hashlib.sha256(json.dumps(profile,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
 
+def positioning_requirements(p):
+    """Allow offline provisional storage, never bypass runtime clearance/timing."""
+    if not p or not p.get('positioning_only'): return []
+    missing=[]
+    v=p.get('reference_settle_us')
+    if isinstance(v,bool) or not isinstance(v,int) or not 0<=v<5000000: missing.append('reference_settle_us')
+    q=sum(1/v for v in p['scales'])
+    interior=p.get('positioning_limits_mm')
+    for key in ('positioning_error_mm','stopping_clearance_mm'):
+        if p.get(key) is None: missing.append(key)
+    margin=q+sum(p.get(key) or 0 for key in ('positioning_error_mm','stopping_clearance_mm'))
+    if interior is None or any(row[1]-row[0]<=2*margin for row in interior): missing.append('positioning_limits_mm')
+    return missing
+
+
+def positioning_inside(p,point,margin):
+    if not p.get('positioning_only'): return inside(p,point,margin)
+    if any(p.get(key) is None for key in ('positioning_error_mm','stopping_clearance_mm')): return False
+    margin+=p['positioning_error_mm']+p['stopping_clearance_mm']
+    if not inside(p,point,margin): return False
+    bounds=p.get('positioning_limits_mm')
+    return bounds is not None and all(bounds[i][0]+margin<=point[i]<=bounds[i][1]-margin for i in range(2))
+
+
+def firmware_positioning_limits(p):
+    if not p.get('positioning_only'): return p['limits_mm']
+    margin=p['positioning_error_mm']+p['stopping_clearance_mm']
+    return [[row[0]+margin,row[1]-margin] for row in p['positioning_limits_mm']]
+
+
 def missing_checks(document,transfer=False):
     p=document.get('parameters') if isinstance(document,dict) else None
     if p is None: return list(TRANSFER_CHECKS if transfer else BASE_CHECKS)
     digest=fingerprint(p);evidence=document.get('evidence',{})
-    return [key for key in (TRANSFER_CHECKS if transfer else BASE_CHECKS)
+    checks=TRANSFER_CHECKS if transfer else POSITIONING_CHECKS if p.get('positioning_only') else BASE_CHECKS
+    missing=[key for key in checks
             if not isinstance(evidence.get(key),dict) or evidence[key].get('fingerprint')!=digest
             or evidence[key].get('confirmed') is not True or not evidence[key].get('operator')
             or not evidence[key].get('reference')]
+    return missing+positioning_requirements(p)+(['provisional_profile'] if document.get('provisional') else [])
 
 
 def inside(p,point,margin=0):
@@ -162,6 +208,7 @@ def segment_budget(p,a,b):
 
 
 def transfer_settings(p):
+    if p.get('positioning_only'): raise ValueError('Positioning-only profile forbids magnet/transfer operations')
     settings=p.get('transfer')
     if not isinstance(settings,dict): raise ValueError('Measured collision geometry/timing is missing')
     radii=settings.get('piece_radii_mm')
@@ -228,19 +275,22 @@ def apply_profile(link,document,confirmed,cancelled=None):
     caps=values(link.request('MOTION_CAPS',timeout=.6))
     if caps.get('axes')!='xy':
         raise ValueError('Independent Cartesian firmware required before applying calibration')
+    if p.get('positioning_only') and caps.get('pos')!='1':
+        raise ValueError('Magnet-OFF positioning firmware capability required')
     commands=['MOTOR_RESET','MOTOR_MAP '+' '.join(str(v) for row in p['map'] for v in row),
         'MOTOR_SCALE '+' '.join(format(v,'.12g') for v in p['scales']),
-        'MOTOR_LIMITS '+' '.join(format(v,'.12g') for row in p['limits_mm'] for v in row),
+        'MOTOR_LIMITS '+' '.join(format(v,'.12g') for row in firmware_positioning_limits(p) for v in row),
         f"MOTOR_PROFILE {p['speed_mm_s']:.12g} {p['acceleration_mm_s2']:.12g}",'MOTOR_MICROSTEPS 16',
-        'MOTOR_GEOMETRY '+' '.join(format(v,'.12g') for v in p['square_spacing_mm']+p['a1_xy_mm']),
-        f"MOTOR_TIMING {p['pickup_us']} {p['release_us']}"]
+        'MOTOR_GEOMETRY '+' '.join(format(v,'.12g') for v in p['square_spacing_mm']+p['a1_xy_mm'])]
+    if not p.get('positioning_only'): commands.append(f"MOTOR_TIMING {p['pickup_us']} {p['release_us']}")
     try:
         for command in commands:
             if cancelled and cancelled.is_set(): raise ValueError('Calibration application stopped')
             if link.request(command,timeout=.6).kind!='ACK': raise ValueError('Calibration command not acknowledged')
         status=values(link.request('MOTOR_STATUS',timeout=.6))
         caps=values(link.request('MOTION_CAPS',timeout=.6))
-        if status.get('config')!='127' or status.get('origin')!='0' or caps.get('coordinated')!='1':
+        expected='63' if p.get('positioning_only') else '127'
+        if status.get('config')!=expected or status.get('origin')!='0' or caps.get('coordinated')!='1':
             raise ValueError('Controller calibration/capability verification failed')
         return fingerprint(p)
     except BaseException:
@@ -255,7 +305,10 @@ def position(link):
 
 def reference(link,p,name,confirmed,cancelled=None):
     if confirmed is not True: raise ValueError('Manually align carriage and confirm the known square before enabling')
+    if positioning_requirements(p): raise ValueError('Positioning measurements missing: '+', '.join(positioning_requirements(p)))
     point=square_xy(p,name)
+    if p.get('positioning_only') and not positioning_inside(p,point,sum(1/v for v in p['scales'])):
+        raise ValueError('Manual reference square must lie inside the verified interior positioning range')
     stopped_status(link)
     try:
         if cancelled and cancelled.is_set(): raise ValueError('Reference cancelled')
@@ -273,8 +326,14 @@ def reference(link,p,name,confirmed,cancelled=None):
 
 
 def move_xy(link,p,target,cancelled,deadline=None):
+    if positioning_requirements(p): raise ValueError('Positioning measurements missing: '+', '.join(positioning_requirements(p)))
+    if p.get('positioning_only') and values(link.request('STATUS',timeout=.6)).get('magnet')!='0':
+        raise ValueError('Positioning requires electromagnet OFF')
     point=pair(list(target));current=position(link)
-    if not inside(p,point,sum(1/v for v in p['scales'])): raise ValueError('Cartesian target outside calibrated limits')
+    margin=sum(1/v for v in p['scales'])
+    if not positioning_inside(p,point,margin): raise ValueError('Cartesian target outside calibrated positioning limits')
+    if p.get('positioning_only') and not positioning_inside(p,current,margin):
+        raise ValueError('Current reference lies outside the verified interior positioning range')
     nominal=segment_budget(p,current,point)
     if cancelled.is_set() or (deadline is not None and time.monotonic()+nominal/1000000>=deadline):
         raise ValueError('Movement cancelled or remaining whole-transfer time is insufficient')
@@ -385,6 +444,8 @@ class CalibratedMotion:
                         'runtime opt-in / firmware capability / exclusive ownership / fault / mechanical reference required.'))))
     def state(self):
         transfer_verified=False
+        p=self.document['parameters'] if self.document else {}
+        positioning_only=bool(p.get('positioning_only'))
         if self.document and not missing_checks(self.document,True):
             try: transfer_settings(self.document['parameters']);transfer_verified=True
             except ValueError: pass
@@ -393,21 +454,27 @@ class CalibratedMotion:
                     estimated_xy_mm=self.estimated_xy,reference_valid=self.estimated_xy is not None,
                     calibration_ready=bool(self.document and not missing_checks(self.document)),
                     transfer_verified=transfer_verified,
+                    positioning_only=positioning_only,
+                    positioning_limits_mm=p.get('positioning_limits_mm'),
+                    full_board_positioning_ready=bool(self.document and not missing_checks(self.document) and
+                        all(positioning_inside(p,square_xy(p,chr(97+i%8)+str(1+i//8)),sum(1/v for v in p['scales'])) for i in range(64))),
                     origin_xy_mm=self.manual_origin,
-                    error=self.error,missing_verification=missing_checks(self.document or {},True))
+                    error=self.error,missing_verification=missing_checks(self.document or {},not positioning_only),
+                    transfer_missing_verification=missing_checks(self.document or {},True))
 
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description='Offline measured motion configuration. Never opens hardware.')
     parser.add_argument('--template',action='store_true');parser.add_argument('--profile')
     parser.add_argument('--store');parser.add_argument('--confirm-measured',action='store_true')
-    parser.add_argument('--evidence',choices=TRANSFER_CHECKS);parser.add_argument('--operator');parser.add_argument('--reference')
+    parser.add_argument('--provisional',action='store_true',help='Import an unverified positioning-only profile; no hardware evidence is retained')
+    parser.add_argument('--evidence',choices=EVIDENCE_CHECKS);parser.add_argument('--operator');parser.add_argument('--reference')
     args=parser.parse_args()
     if args.template: print(json.dumps(template(),indent=2))
     elif args.store:
         from motor_calibration import MotorCalibration
         store=MotorCalibration(args.store)
-        if args.profile: store.save_profile(json.loads(open(args.profile).read()),args.confirm_measured)
+        if args.profile: store.save_profile(json.loads(open(args.profile).read()),args.confirm_measured,provisional=args.provisional)
         elif args.evidence: store.attest(args.evidence,args.operator,args.reference,args.confirm_measured)
         else: parser.error('Use --profile or --evidence')
         print('Configuration saved offline. No controller apply, enable, movement or hardware verification was performed.')

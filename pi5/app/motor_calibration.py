@@ -82,24 +82,27 @@ class MotorCalibration:
         p=validate_profile(value['parameters'])
         if value.get('fingerprint')!=fingerprint(p): raise ValueError('Motion configuration fingerprint mismatch')
         return value
-    def save_profile(self,parameters,confirmed):
+    def save_profile(self,parameters,confirmed,*,provisional=False):
         from calibrated_motion import validate_profile,fingerprint
-        if confirmed is not True: raise ValueError('Confirm measured configuration explicitly')
+        if confirmed is not True and not provisional: raise ValueError('Confirm measured configuration explicitly')
         p=validate_profile(parameters);digest=fingerprint(p)
+        if provisional and not p.get('positioning_only'): raise ValueError('Provisional import requires positioning_only=true')
         with self.locked():
             self.records();data=self.document();previous=data.get('motion_profile',{})
             data['motion_profile']=dict(parameters=p,fingerprint=digest,
-                evidence=previous.get('evidence',{}) if previous.get('fingerprint')==digest and previous.get('parameters')==p else {})
+                evidence=previous.get('evidence',{}) if not provisional and previous.get('fingerprint')==digest and previous.get('parameters')==p else {})
+            if provisional: data['motion_profile']['provisional']=True
             self.write(data)
         return self.profile()
     def attest(self,check,operator,reference,confirmed):
-        from calibrated_motion import TRANSFER_CHECKS
-        if (check not in TRANSFER_CHECKS or confirmed is not True or
+        from calibrated_motion import EVIDENCE_CHECKS
+        if (check not in EVIDENCE_CHECKS or confirmed is not True or
                 any(not isinstance(v,str) or not v.strip() or len(v)>512 for v in (operator,reference))):
             raise ValueError('Explicit operator and actual hardware evidence reference required')
         with self.locked():
             p=self.profile()
             if not p: raise ValueError('Store measured parameters before recording evidence')
+            if p.get('provisional'): raise ValueError('Complete measured parameters and reimport with --confirm-measured before recording evidence')
             p['evidence'][check]=dict(operator=operator,reference=reference,confirmed=True,
                 fingerprint=p['fingerprint'],timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat())
             data=self.document();data['motion_profile']=p;self.write(data)

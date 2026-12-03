@@ -302,6 +302,10 @@ bad:
 static bool calibrated(const ScbCore *c) {
     return c->calibration_fields == SCB_MOTOR_CALIBRATION_FIELDS && c->motor.initialized;
 }
+static bool positioning_calibrated(const ScbCore *c) {
+    const unsigned fields=SCB_MOTOR_CALIBRATION_FIELDS & ~64U; /* No pickup/release timing needed with magnet OFF. */
+    return (c->calibration_fields & fields)==fields && c->motor.initialized;
+}
 static void start_motor_result(ScbCore *c, unsigned id, ScbMotorResult result, int64_t now) {
     if (result != SCB_MOTOR_OK) {
         if (result == SCB_MOTOR_GPIO || result == SCB_MOTOR_TIME || result == SCB_MOTOR_LIMIT) scb_core_fault(c, scb_motor_result_name(result));
@@ -334,13 +338,14 @@ static void command(ScbCore *c, char *line, int64_t now) {
     if (!strcmp(cmd,"MOTION_CAPS") && n==1) {
         ScbTestState s;
         unsigned ready=c->io.test_state && c->io.test_state(c->io.ctx,&s);
-        emit(c,"STATUS %u coordinated=%u transfer=%u axes=xy max_sps=10000 move_us=30000000 magnet_us=5000000 hold_us=5000000",id,ready,ready);
+        emit(c,"STATUS %u coordinated=%u transfer=%u axes=xy pos=1 max_sps=10000 move_us=30000000 magnet_us=5000000 hold_us=5000000",id,ready,ready);
         return;
     }
     if (!strcmp(cmd,"MOTION_BEGIN") && n==3) {
         long ms;
         if (!integer(args[1],1,30000,&ms) || strcmp(args[2],"CONFIRM")) goto bad_args;
         if (!require_armed(c,id,now)) return;
+        if (!calibrated(c)) { reply(c,"ERR",id,"CALIBRATION_REQUIRED");return; }
         if (c->magnet || !c->motor.referenced || !c->motor.enabled || c->transfer_deadline) { reply(c,"ERR",id,"REFERENCE_REQUIRED");return; }
         c->transfer_deadline=now+ms*1000;reply(c,"ACK",id,cmd);return;
     }
@@ -351,7 +356,7 @@ static void command(ScbCore *c, char *line, int64_t now) {
     }
     if (!strcmp(cmd,"MOTOR_COORD") && n==7) {
         if (!require_armed(c,id,now)) return;
-        if (!calibrated(c) || !c->motor.referenced || !c->motor.enabled) { reply(c,"ERR",id,"CALIBRATION_REQUIRED");return; }
+        if (!positioning_calibrated(c) || (c->magnet && !calibrated(c)) || !c->motor.referenced || !c->motor.enabled) { reply(c,"ERR",id,"CALIBRATION_REQUIRED");return; }
         if (!c->io.test_start || !c->io.test_state || !c->io.test_stop || (c->magnet && !c->transfer_deadline)) { reply(c,"ERR",id,"UNVERIFIED_TRANSFER");return; }
         double x,y,old_x,old_y;long rates[3];
         if (!number(args[1],&x) || !number(args[2],&y) || strcmp(args[6],"CONFIRM")) goto bad_args;
@@ -535,7 +540,7 @@ static void command(ScbCore *c, char *line, int64_t now) {
     }
     if (!strcmp(cmd, "MOTOR_ENABLE") && n == 2 && !strcmp(args[1], "CONFIRM")) {
         if (!require_armed(c, id, now)) return;
-        if (!calibrated(c)) { reply(c, "ERR", id, "CALIBRATION_REQUIRED"); return; }
+        if (!positioning_calibrated(c)) { reply(c, "ERR", id, "CALIBRATION_REQUIRED"); return; }
         if (c->motor.enabled) { reply(c, "ERR", id, "BUSY"); return; }
         if (c->magnet) { reply(c, "ERR", id, "MAGNET_ACTIVE"); return; }
         ScbMotorResult r = scb_motor_enable(&c->motor);
@@ -547,14 +552,14 @@ static void command(ScbCore *c, char *line, int64_t now) {
         double x, y;
         if (!number(args[1], &x) || !number(args[2], &y)) goto bad_args;
         if (!require_armed(c, id, now)) return;
-        if (!calibrated(c) || !c->motor.enabled) { reply(c, "ERR", id, "ENABLE_AND_CALIBRATE_FIRST"); return; }
+        if (!positioning_calibrated(c) || !c->motor.enabled) { reply(c, "ERR", id, "ENABLE_AND_CALIBRATE_FIRST"); return; }
         ScbMotorResult r = scb_motor_reference(&c->motor, x, y);
         if (r == SCB_MOTOR_LIMIT) scb_core_fault(c, "LIMIT");
         reply(c, r == SCB_MOTOR_OK ? "ACK" : "ERR", id, r == SCB_MOTOR_OK ? cmd : scb_motor_result_name(r)); return;
     }
     if ((!strcmp(cmd, "MOTOR_JOG") || !strcmp(cmd, "MOTOR_XY")) && n == 3) {
         if (!require_armed(c, id, now)) return;
-        if (!calibrated(c)) { reply(c, "ERR", id, "CALIBRATION_REQUIRED"); return; }
+        if (!positioning_calibrated(c)) { reply(c, "ERR", id, "CALIBRATION_REQUIRED"); return; }
         if (c->magnet) { reply(c, "ERR", id, "MAGNET_ACTIVE"); return; }
         ScbMotorResult r;
         if (!strcmp(cmd, "MOTOR_JOG")) {

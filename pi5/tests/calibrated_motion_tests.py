@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
-from calibrated_motion import (BASE_CHECKS,TRANSFER_CHECKS,CalibratedMotion,validate_profile,
+from calibrated_motion import (BASE_CHECKS,TRANSFER_CHECKS,POSITIONING_CHECKS,CalibratedMotion,validate_profile,
     fingerprint,missing_checks,square_xy,pulse_target,route,transfer_plan,apply_profile,
     execute_transfer,reference,move_xy,template)
 from motor_calibration import MotorCalibration,measurement
@@ -46,20 +46,22 @@ class Link:
         self.commands=[];self.point=None;self.enabled=self.armed=self.magnet=False
         self.configured=False;self.mask=expected_occupancy(STANDARD_FEN,'e2e4');self.hook=lambda c:None
         self.released=False
+        self.position_configured=False
         self.events=queue.Queue()
     def close(self): pass
     def request(self,cmd,**kwargs):
         self.commands.append(cmd);self.hook(cmd)
         parts=cmd.split();kind=parts[0]
         if kind=='STATUS': return Frame('STATUS',1,f'armed={int(self.armed)} moving=0 magnet={int(self.magnet)} fault=NONE')
-        if kind=='MOTOR_STATUS': return Frame('STATUS',1,f'config={127 if self.configured else 0} required=127 enabled={int(self.enabled)} moving=0 origin={int(self.point is not None)} microsteps=16 test=1 verified=0')
-        if kind=='MOTION_CAPS': return Frame('STATUS',1,'coordinated=1 transfer=1 axes=xy max_sps=10000')
+        if kind=='MOTOR_STATUS': return Frame('STATUS',1,f'config={127 if self.configured else 63 if self.position_configured else 0} required=127 enabled={int(self.enabled)} moving=0 origin={int(self.point is not None)} microsteps=16 test=1 verified=0')
+        if kind=='MOTION_CAPS': return Frame('STATUS',1,'coordinated=1 transfer=1 axes=xy pos=1 max_sps=10000')
         if kind=='MTEST_STATUS': return Frame('STATUS',1,f'available=1 enabled={int(self.enabled)} busy=0 failed=0 limit=10000')
-        if kind=='MOTOR_RESET': self.configured=False
+        if kind=='MOTOR_RESET': self.configured=self.position_configured=False
+        if kind=='MOTOR_GEOMETRY': self.position_configured=True
         if kind=='MOTOR_TIMING': self.configured=True
         if kind=='ARM': self.armed=True
         if kind=='MOTOR_ENABLE':
-            if not self.armed or not self.configured: raise ValueError('Unarmed/unconfigured')
+            if not self.armed or not (self.configured or self.position_configured): raise ValueError('Unarmed/unconfigured')
             self.enabled=True
         if kind=='MOTOR_REFERENCE': self.point=list(map(float,parts[1:3]))
         if kind=='MOTOR_POSITION':
@@ -80,6 +82,52 @@ class Link:
 
 
 class ProfileTests(unittest.TestCase):
+    def test_provisional_positioning_import_never_supplies_evidence(self):
+        p=profile();p.update(positioning_only=True,positioning_limits_mm=None,reference_settle_us=1000000,
+            scales=[8192/7,8192/7],map=[[0,-1],[1,0]],square_spacing_mm=[15,15],a1_xy_mm=[0,0],
+            limits_mm=[[-20,133],[0,108]],pulse_profile=[6000,10000,4800],speed_mm_s=8.5449,acceleration_mm_s2=4.1016)
+        p.pop('pickup_us');p.pop('release_us');validate_profile(p)
+        unknown=copy.deepcopy(p);unknown['reference_settle_us']=None;unknown['positioning_limits_mm']=[[10,100],[10,100]]
+        validate_profile(unknown);unready=Link()
+        with self.assertRaises(ValueError): reference(unready,unknown,'e3',True)
+        self.assertEqual(unready.commands,[])
+        with tempfile.TemporaryDirectory() as temp:
+            store=MotorCalibration(Path(temp)/'calibration.json');store.save_profile(p,False,provisional=True)
+            motion=CalibratedMotion(store);state=motion.state();link=Link()
+            self.assertFalse(state['calibration_ready']);self.assertFalse(state['full_board_positioning_ready'])
+            self.assertFalse(state['transfer_verified']);self.assertIn('positioning_limits_mm',state['missing_verification'])
+            self.assertIn('provisional_profile',state['missing_verification']);self.assertEqual(store.profile()['evidence'],{})
+            with self.assertRaises(ValueError): store.attest('electrical','fixture','not physical proof',True)
+            with self.assertRaises(ValueError): apply_profile(link,store.profile(),True)
+            with self.assertRaises(ValueError): reference(link,p,'a1',True)
+            with self.assertRaises(ValueError): move_xy(link,p,[15,15],threading.Event())
+            self.assertEqual(link.commands,[])
+    def test_positioning_uses_interior_bounds_without_transfer_timing(self):
+        p=profile();p.update(positioning_only=True,positioning_limits_mm=[[40,300],[40,300]],positioning_error_mm=.5,stopping_clearance_mm=1.)
+        p.pop('pickup_us');p.pop('release_us');p.pop('transfer');validate_profile(p)
+        digest=fingerprint(p);doc=dict(parameters=p,fingerprint=digest,evidence={key:dict(fingerprint=digest,
+            confirmed=True,operator='software fixture',reference='not physical evidence') for key in POSITIONING_CHECKS})
+        link=Link();apply_profile(link,doc,True)
+        self.assertIn('MOTOR_LIMITS 41.5 298.5 41.5 298.5',link.commands)
+        self.assertFalse(any(cmd.startswith('MOTOR_TIMING') for cmd in link.commands))
+        reference(link,p,'e3',True);move_xy(link,p,[191,110],threading.Event())
+        before=len(link.commands)
+        with self.assertRaises(ValueError): reference(link,p,'a1',True)
+        self.assertEqual(len(link.commands),before)
+        before=sum(cmd.startswith('MOTOR_COORD') for cmd in link.commands)
+        with self.assertRaises(ValueError): move_xy(link,p,[30,30],threading.Event())
+        with self.assertRaises(ValueError): move_xy(link,p,[41,110],threading.Event())
+        link.magnet=True
+        with self.assertRaises(ValueError): move_xy(link,p,[192,110],threading.Event())
+        self.assertEqual(sum(cmd.startswith('MOTOR_COORD') for cmd in link.commands),before)
+        with self.assertRaises(ValueError): transfer_plan(doc,STANDARD_FEN,'e2e4',occupancy(fen_board(STANDARD_FEN)),[190,110])
+        forged=copy.deepcopy(doc)
+        for key in TRANSFER_CHECKS: forged['evidence'][key]=dict(fingerprint=digest,confirmed=True,operator='fixture',reference='not physical evidence')
+        with self.assertRaisesRegex(ValueError,'forbids'): transfer_plan(forged,STANDARD_FEN,'e2e4',occupancy(fen_board(STANDARD_FEN)),[190,110])
+        motion=CalibratedMotion.__new__(CalibratedMotion);motion.document=doc;motion.applied=None
+        motion.estimated_xy=motion.manual_origin=None;motion.error=''
+        self.assertTrue(motion.state()['calibration_ready']);self.assertFalse(motion.state()['transfer_verified'])
+        self.assertFalse(motion.state()['full_board_positioning_ready'])
     def test_no_assumed_parameters_and_strict_validation(self):
         with self.assertRaises(ValueError): validate_profile(template())
         self.assertEqual(validate_profile(profile()),profile())
