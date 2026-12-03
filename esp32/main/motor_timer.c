@@ -1,6 +1,6 @@
 /* GPTimer lifecycle adapted from the teammate's stepper.c. The control task
  * alone starts/stops sessions; a shared lock protects both ISRs and snapshots.
- * Normal CoreXY commands cannot run while this diagnostic owner is active. */
+ * Normal motion commands cannot run while this diagnostic owner is active. */
 #include "motor_timer.h"
 #include "board_pins.h"
 #include "driver/gpio.h"
@@ -23,10 +23,10 @@ static uint64_t next_due[2];
 static void IRAM_ATTR delay_us(unsigned us) {
     esp_rom_delay_us(us);
 }
-static bool write_gpio(void *ctx,unsigned pin,bool value) {
+static bool IRAM_ATTR write_gpio(void *ctx,unsigned pin,bool value) {
     (void)ctx; return gpio_set_level((gpio_num_t)pin,value)==ESP_OK;
 }
-static bool alarm_cb(gptimer_handle_t timer,const gptimer_alarm_event_data_t *event,void *ctx) {
+static bool IRAM_ATTR alarm_cb(gptimer_handle_t timer,const gptimer_alarm_event_data_t *event,void *ctx) {
     (void)event;
     unsigned axis=*(unsigned *)ctx;
     portENTER_CRITICAL_ISR(&lock);
@@ -41,9 +41,11 @@ static bool alarm_cb(gptimer_handle_t timer,const gptimer_alarm_event_data_t *ev
     }
     uint32_t interval=scb_test_alarm(&motor,axis);
     if (interval) {
+        /* Measure the period from before the pulse, not after pulse/ISR work. */
+        uint64_t due=now+interval;
         esp_err_t result=gptimer_get_raw_count(timer,&now);
-        /* Schedule from now, never catch up with bursts after delayed ISRs. */
-        gptimer_alarm_config_t alarm={.alarm_count=now+interval};
+        /* Missed deadline: rebase, never catch up with a burst of short pulses. */
+        gptimer_alarm_config_t alarm={.alarm_count=due>now ? due : now+interval};
         next_due[axis]=alarm.alarm_count;
         if (result!=ESP_OK || gptimer_set_alarm_action(timer,&alarm)!=ESP_OK) {
             motor.state.failed=true; (void)scb_test_stop(&motor);

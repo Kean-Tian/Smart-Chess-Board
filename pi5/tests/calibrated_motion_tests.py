@@ -25,7 +25,7 @@ from guidance_tests import Harness
 
 
 def profile():
-    return dict(scales=[10.,12.],map=[[1,1],[1,-1]],microsteps=16,square_spacing_mm=[40.,40.],
+    return dict(kinematics="cartesian",scales=[10.,12.],map=[[1,0],[0,1]],microsteps=16,square_spacing_mm=[40.,40.],
         a1_xy_mm=[30.,30.],board_axes=[[1,0],[0,1]],limits_mm=[[0.,360.],[0.,360.]],
         speed_mm_s=100.,acceleration_mm_s2=100.,pulse_profile=[1000,2000,1000],
         pickup_us=0,release_us=0,reference_settle_us=0,
@@ -53,7 +53,7 @@ class Link:
         parts=cmd.split();kind=parts[0]
         if kind=='STATUS': return Frame('STATUS',1,f'armed={int(self.armed)} moving=0 magnet={int(self.magnet)} fault=NONE')
         if kind=='MOTOR_STATUS': return Frame('STATUS',1,f'config={127 if self.configured else 0} required=127 enabled={int(self.enabled)} moving=0 origin={int(self.point is not None)} microsteps=16 test=1 verified=0')
-        if kind=='MOTION_CAPS': return Frame('STATUS',1,'coordinated=1 transfer=1 max_sps=10000')
+        if kind=='MOTION_CAPS': return Frame('STATUS',1,'coordinated=1 transfer=1 axes=xy max_sps=10000')
         if kind=='MTEST_STATUS': return Frame('STATUS',1,f'available=1 enabled={int(self.enabled)} busy=0 failed=0 limit=10000')
         if kind=='MOTOR_RESET': self.configured=False
         if kind=='MOTOR_TIMING': self.configured=True
@@ -94,18 +94,41 @@ class ProfileTests(unittest.TestCase):
         p['board_axes']=[[0,1],[-1,0]];p['a1_xy_mm']=[310,30]
         validate_profile(p);self.assertEqual(square_xy(p,'h8'),(30,310))
     def test_absolute_rounding_separate_motor_scales(self):
-        p=profile();self.assertEqual(pulse_target(p,(.05,0),(0,0)),(1,1))
-        self.assertEqual(pulse_target(p,(-.05,0),(0,0)),(-1,-1))
-        self.assertEqual(pulse_target(p,(1,1),(0,0)),(20,0))
-        for _ in range(100): self.assertEqual(pulse_target(p,(1,0),(0,0)),(10,12))
+        p=profile();self.assertEqual(pulse_target(p,(.05,0),(0,0)),(1,0))
+        self.assertEqual(pulse_target(p,(-.05,0),(0,0)),(-1,0))
+        self.assertEqual(pulse_target(p,(1,1),(0,0)),(10,12))
+        for _ in range(100): self.assertEqual(pulse_target(p,(1,0),(0,0)),(10,0))
+        for x in (-1,1):
+            for y in (-1,1):
+                p=profile();p['map']=[[x,0],[0,y]];validate_profile(p)
+                self.assertEqual(pulse_target(p,(1,2),(0,0)),(10*x,24*y))
+                self.assertEqual(pulse_target(p,(0,2),(0,0)),(0,24*y))
+    def test_legacy_corexy_profile_and_firmware_cannot_be_applied(self):
+        p=profile();p.pop('kinematics');p['map']=[[1,1],[1,-1]]
+        with self.assertRaises(ValueError): validate_profile(p)
+        p['kinematics']='cartesian'
+        with self.assertRaises(ValueError): validate_profile(p)
+        link=Link();actual=link.request
+        link.request=lambda cmd,**kw: Frame('STATUS',1,'coordinated=1 transfer=1') if cmd=='MOTION_CAPS' else actual(cmd,**kw)
+        with self.assertRaisesRegex(ValueError,'Cartesian firmware'): apply_profile(link,document(),True)
+        self.assertNotIn('MOTOR_RESET',link.commands);self.assertNotIn('ARM',link.commands)
+        with tempfile.TemporaryDirectory() as temp:
+            store=MotorCalibration(Path(temp)/'calibration.json');legacy=document()
+            legacy['parameters'].pop('kinematics');legacy['parameters']['map']=[[1,1],[1,-1]]
+            store.write(dict(version=1,measurements=[],motion_profile=legacy));before=store.path.read_bytes()
+            motion=CalibratedMotion(store)
+            self.assertFalse(motion.state()['calibration_ready']);self.assertFalse(motion.readiness(True,link)['ready'])
+            self.assertEqual(store.path.read_bytes(),before)
+            store.save_profile(profile(),True)
+            self.assertEqual(len(missing_checks(store.profile(),True)),len(TRANSFER_CHECKS))
     def test_profile_persistence_preserves_records_and_invalidates_evidence_on_change(self):
         with tempfile.TemporaryDirectory() as temp:
             store=MotorCalibration(Path(temp)/'motor_calibration.json')
             run=dict(completed=True,steps=[16,0],issued=[16,0],profile=[100,200,200])
-            store.save(measurement(run,1,1,True));store.save_profile(profile(),True)
+            store.save(measurement(run,1,0,True));store.save_profile(profile(),True)
             for key in TRANSFER_CHECKS: store.attest(key,'operator fixture','test fixture reference',True)
             self.assertEqual(missing_checks(store.profile(),True),[])
-            store.save(measurement(run,1,1,True))
+            store.save(measurement(run,1,0,True))
             reopened=MotorCalibration(store.path)
             self.assertEqual(len(reopened.records()),2);self.assertEqual(missing_checks(reopened.profile(),True),[])
             changed=profile();changed['scales'][0]=11
@@ -123,7 +146,7 @@ class ProfileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             store=MotorCalibration(Path(temp)/'calibration.json');store.save_profile(profile(),True)
             motion=CalibratedMotion(store);motion.observe(link)
-            motion.accept_caps(link,dict(coordinated='1',transfer='1'))
+            motion.accept_caps(link,dict(coordinated='1',transfer='1',axes='xy'))
             readiness=motion.readiness(True,link)
             self.assertFalse(readiness['ready']);self.assertFalse(readiness['can_reference'])
             for key in TRANSFER_CHECKS: store.attest(key,'operator fixture','software fixture',True)
@@ -232,7 +255,7 @@ class ServiceTests(unittest.TestCase):
         store=self.core.calibrated_motion.store;store.save_profile(p,True)
         for key in TRANSFER_CHECKS: store.attest(key,'operator fixture','software-only test',True)
         motion=self.core.calibrated_motion;motion.observe(self.link);motion.reload()
-        motion.accept_caps(self.link,dict(coordinated='1',transfer='1'))
+        motion.accept_caps(self.link,dict(coordinated='1',transfer='1',axes='xy'))
     def tearDown(self):
         self.core.close();self.h.close()
     def settle(self,condition):

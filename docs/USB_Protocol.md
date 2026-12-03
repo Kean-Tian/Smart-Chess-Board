@@ -83,6 +83,11 @@ The native UI uses correlated SNAPSHOT after DONE, rather than a cached BOARD fr
 
 Calibrated extension (numeric **mechanical** coordinates; no extra rank conversion):
 `MOTION_CAPS` advertises coordinated/transfer support and unchanged timing limits.
+Production advertises `kinematics=cartesian` in MOTOR_STATUS and `axes=xy` in MOTION_CAPS:
+A=physical X (STEP35/DIR34), B=expected Y (STEP37/DIR36, verify physically).
+`MOTOR_MAP sX 0 0 sY` accepts separate +/-1 direction signs; `MOTOR_SCALE a b`
+sets measured emitted pulses/mm. A=sX*a*dX and B=sY*b*dY; old CoreXY maps are
+rejected. All calibrated jogs, square/origin moves and transfers use this map.
 After the seven existing MOTOR_* calibration groups, ARM, MOTOR_ENABLE CONFIRM
 and observed MOTOR_REFERENCE, use `MOTOR_COORD x_mm y_mm start_sps max_sps accel CONFIRM`.
 One GPTimer clocks a shared integer DDA; component transforms/absolute rounding
@@ -104,11 +109,19 @@ It accepts signed counts up to 32768, maximum 10000 STEP/s, acceleration 1..1000
 STEP/s² and a nominal slow-start budget below 29 s. The reserved argument is 0.
 It returns ACK, then the existing DONE MOTION/ERR lifecycle. Independent tests need
 no geometric calibration; no emitted count certifies physical displacement.
+With `reference=1` in `MTEST_STATUS`, the separate confirmation token
+`CONFIRM16_REFERENCE` permits the fixed 6000/12000/4800 reference profile for
+exactly one motor, at most 32768 signed pulses. Example (only after explicit
+current/supply, actual 1/16 wiring, clearance and physical-cutoff confirmation):
+`MOTOR_TEST 32768 0 6000 12000 4800 0 CONFIRM16_REFERENCE`.
+ARM, heartbeat, STOP, timeout and automatic disable remain required; this does
+not change the ordinary or calibrated 10000 STEP/s limit. GPTimer periods are
+scheduled from before pulse generation; missed deadlines rebase without bursts.
 `MAGNET_PULSE ms CONFIRM` requires ARM and idle outputs, accepts 1..1000 ms,
 ACKs immediately and automatically safe-offs/disarms on completion; poll STATUS.
 STOP remains priority safe-off; GOTO/MOVE stay PATH_UNVERIFIED and HOME disabled.
 
-The Python client sends PING every 0.5 s. The MCU disables actuators after 2 s without PING while armed or active. Magnet ON is limited to 5 s and motion to 30 s. Repeated ON does not extend continuous energization. The old 100 STEP/s X-then-Y schedule is historical; the existing polled CoreXY component caps events at 500/s with 1 ms polling. The isolated diagnostic GPTimers support up to 10000 STEP/s per motor, without raising the control-task rate or watchdogs. Delays stretch pulses without catch-up bursts. LED output failure also shuts down actuators.
+The Python client sends PING every 0.5 s. The MCU disables actuators after 2 s without PING while armed or active. Magnet ON is limited to 5 s and motion to 30 s. Repeated ON does not extend continuous energization. The old 100 STEP/s X-then-Y schedule is historical; the existing polled CoreXY component caps events at 500/s with 1 ms polling. Ordinary diagnostic GPTimer profiles support up to 10000 STEP/s per motor; only the explicit single-motor reference option above permits 12000. Neither raises the control-task rate or watchdogs. Delays stretch pulses without catch-up bursts. LED output failure also shuts down actuators.
 
 A 1 ms control task schedules nominal 10 ms complete-board frames with 1 ms row settling and two matching frames for debounce. The S3 control task is pinned to core1 at priority10; serial and LED workers are priorities4/3. RMT uses interrupt refilling without DMA. LED ACK means queued, not illuminated. PLATFORM does not measure optical latency. See [specification alignment](Specification_Alignment.md).
 

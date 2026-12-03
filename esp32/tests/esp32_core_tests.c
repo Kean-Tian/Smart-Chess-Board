@@ -213,7 +213,7 @@ static void test_fresh_raw_diagnostics_and_unchanged_stable_frames(void) {
 }
 /* Simulation calibration ONLY, not our mechanism's measured values. */
 static void configure(ScbCore *c) {
-    cmd(c, "MOTOR_MAP 1 1 1 -1\nMOTOR_SCALE 10 10\nMOTOR_LIMITS -20 20 -20 20\n"
+    cmd(c, "MOTOR_MAP 1 0 0 1\nMOTOR_SCALE 10 10\nMOTOR_LIMITS -20 20 -20 20\n"
            "MOTOR_PROFILE 10 20\nMOTOR_MICROSTEPS 1\nMOTOR_GEOMETRY 1 1 0 0\nMOTOR_TIMING 100000 100000\n", 1000);
     assert(c->calibration_fields == SCB_MOTOR_CALIBRATION_FIELDS && c->motor.initialized);
 }
@@ -232,13 +232,13 @@ static void test_motion(void) {
     contains(&f,"ERR 30 MOTOR_ACTIVE");contains(&f,"ERR 31 BUSY");contains(&f,"estimated=1");
     assert(!c.magnet);
     cmd(&c, "@3 MOTOR_XY 1 0\n", 2000); ticks(&c, 2000, 800);
-    assert(f.x_pulses == 10 && f.y_pulses == 10); /* Coordinated CoreXY, not legacy axes. */
+    assert(f.x_pulses == 10 && f.y_pulses == 0); /* Independent X axis only. */
     assert(!c.moving && !c.motor.enabled && !c.motor.referenced && !c.armed);
     assert(f.pins[SCB_PIN_MOTOR_EN] && !c.magnet); contains(&f, "DONE 3 MOTION\n");
     cmd(&c,"PING\nARM\n@4 MOTOR_JOG A 2\n",803000);contains(&f,"ERR 4 NOT_ARMED");
     cmd(&c,"STOP\n",804000);
     arm(&c);cmd(&c,"@5 MOTOR_JOG A 5\n",2000);ticks(&c,2000,500);
-    assert(f.x_pulses == 15 && f.y_pulses == 10); /* Only A. */
+    assert(f.x_pulses == 15 && f.y_pulses == 0); /* Only A. */
     init(&c,&f);arm(&c);cmd(&c,"@6 MOTOR_JOG B -5\n",2000);ticks(&c,2000,500);
     assert(f.x_pulses == 0 && f.y_pulses == 5 && !f.pins[SCB_PIN_Y_DIR]);
     init(&c,&f);arm(&c);cmd(&c,"@7 MOTOR_XY 100 0\n",2000);contains(&f,"ERR 7 LIMIT");
@@ -388,6 +388,25 @@ static void timer_init(ScbCore *c,Fake *f) {
 static void test_timer_diagnostics(void) {
     for(unsigned axis=0;axis<2;++axis) for(int direction=-1;direction<=1;direction+=2) {
         ScbCore c;Fake f;timer_init(&c,&f);char command[128];
+        cmd(&c,"PING\nARM\n@87 MOTOR_TEST 16 0 6000 12000 4800 0 CONFIRM16\n",2);
+        contains(&f,"ERR 87 COMMAND_OR_ARGS");assert(!c.moving && f.pins[SCB_PIN_MOTOR_EN]);
+        snprintf(command,sizeof(command),"@88 MOTOR_TEST %d %d 6000 12000 4800 0 CONFIRM16_REFERENCE\n",axis ? 0 : direction*32768,axis ? direction*32768 : 0);
+        cmd(&c,command,3);assert(c.moving && f.diagnostic.plan.reference_profile);
+        for(unsigned i=0;i<32768;++i) (void)scb_test_alarm(&f.diagnostic,axis);
+        scb_core_tick(&c,1000000);contains(&f,"DONE 88 MOTION");
+        assert(!c.armed && !c.moving && f.pins[SCB_PIN_MOTOR_EN] && !f.pins[SCB_PIN_MAGNET]);
+        assert((axis ? f.y_pulses : f.x_pulses)==32768);
+        timer_init(&c,&f);cmd(&c,"PING\nARM\n@88 MOTOR_TEST 16 16 6000 12000 4800 0 CONFIRM16_REFERENCE\n",2);
+        contains(&f,"ERR 88 COMMAND_OR_ARGS");assert(f.pins[SCB_PIN_MOTOR_EN]);
+        timer_init(&c,&f);cmd(&c,"@88 MOTOR_TEST 16 0 6000 12000 4800 0 CONFIRM16_REFERENCE\n",2);
+        assert(!c.moving && f.pins[SCB_PIN_MOTOR_EN]); /* ARM still required. */
+        timer_init(&c,&f);cmd(&c,"PING\nARM\n@88 MOTOR_TEST 32768 0 6000 12000 4800 0 CONFIRM16_REFERENCE\n",2);
+        (void)scb_test_alarm(&f.diagnostic,0);cmd(&c,"STOP\n",3);
+        unsigned issued=f.x_pulses;(void)scb_test_alarm(&f.diagnostic,0);
+        assert(f.x_pulses==issued && f.pins[SCB_PIN_MOTOR_EN] && !c.moving);
+    }
+    for(unsigned axis=0;axis<2;++axis) for(int direction=-1;direction<=1;direction+=2) {
+        ScbCore c;Fake f;timer_init(&c,&f);char command[128];
         snprintf(command,sizeof(command),"PING\nARM\n@88 MOTOR_TEST %d %d 100 200 200 0 CONFIRM16\n",axis ? 0 : direction*16,axis ? direction*16 : 0);
         cmd(&c,command,2);assert(c.test_motion && c.moving && !c.motor.enabled);
         for(unsigned n=0;n<16;++n) (void)scb_test_alarm(&f.diagnostic,axis);
@@ -422,21 +441,47 @@ static void test_timer_diagnostics(void) {
     assert(c.magnet);scb_core_tick(&c,99002);assert(c.magnet);
     scb_core_tick(&c,100002);assert(!c.magnet && !c.armed && f.pins[SCB_PIN_MOTOR_EN]);
 }
+static void test_cartesian_runtime_mapping(void) {
+    for(int x=-1;x<=1;x+=2) for(int y=-1;y<=1;y+=2) {
+        ScbCore c;Fake f;timer_init(&c,&f);configure(&c);char command[128];
+        cmd(&c,"@2147483647 MOTION_CAPS\n",1001);
+        contains(&f,"STATUS 2147483647 coordinated=1 transfer=1 axes=xy");contains(&f,"hold_us=5000000\n");
+        snprintf(command,sizeof(command),"MOTOR_MAP %d 0 0 %d\nMOTOR_SCALE 10 12\nPING\nARM\nMOTOR_ENABLE CONFIRM\nMOTOR_REFERENCE 0 0\n",x,y);
+        cmd(&c,command,1100);
+        cmd(&c,"MOTOR_COORD 1 1 5 60 100 CONFIRM\n",2000);
+        assert(c.motor.config.cartesian_axes && c.moving);
+        assert(f.diagnostic.plan.steps[0]==10*x && f.diagnostic.plan.steps[1]==12*y);
+        for(unsigned i=0;i<12;++i) (void)scb_test_alarm(&f.diagnostic,0);
+        scb_core_tick(&c,3000);double px,py;
+        assert(scb_motor_position(&c.motor,&px,&py)==SCB_MOTOR_OK && px==1 && py==1);
+        cmd(&c,"MOTOR_COORD 1 0 5 60 100 CONFIRM\n",4000);
+        assert(f.diagnostic.plan.steps[0]==0 && f.diagnostic.plan.steps[1]==-12*y);
+        for(unsigned i=0;i<12;++i) (void)scb_test_alarm(&f.diagnostic,0);
+        scb_core_tick(&c,5000);assert(f.x_pulses==10 && f.y_pulses==24);
+        cmd(&c,"MOTOR_COORD 0 0 5 60 100 CONFIRM\n",6000);
+        assert(f.diagnostic.plan.steps[0]==-10*x && f.diagnostic.plan.steps[1]==0);
+        for(unsigned i=0;i<10;++i) (void)scb_test_alarm(&f.diagnostic,0);
+        scb_core_tick(&c,7000);
+        assert(scb_motor_position(&c.motor,&px,&py)==SCB_MOTOR_OK && px==0 && py==0);
+        cmd(&c,"STOP\nMOTOR_MAP 1 1 1 -1\n",8000);
+        contains(&f,"INVALID_CALIBRATION");assert(!c.motor.referenced && f.pins[SCB_PIN_MOTOR_EN]);
+    }
+}
 static void test_calibrated_timer_motion(void) {
     ScbCore c;Fake f;timer_init(&c,&f);configure(&c);
     cmd(&c,"MOTOR_SCALE 10 12\nPING\nARM\nMOTOR_ENABLE CONFIRM\nMOTOR_REFERENCE 0 0\n",1100);
     cmd(&c,"@110 MOTOR_COORD 1 0.25 5 60 100 CONFIRM\n",2000);
     assert(c.moving && c.coordinated_motion && f.diagnostic.plan.coordinated);
-    assert(f.diagnostic.plan.steps[0]==13 && f.diagnostic.plan.steps[1]==9);
+    assert(f.diagnostic.plan.steps[0]==10 && f.diagnostic.plan.steps[1]==3);
     for(unsigned i=0;i<6;++i) (void)scb_test_alarm(&f.diagnostic,0);
-    scb_core_tick(&c,3000);assert(c.motor.position[0]==6 && c.motor.position[1]==4);
-    for(unsigned i=6;i<13;++i) (void)scb_test_alarm(&f.diagnostic,0);
+    scb_core_tick(&c,3000);assert(c.motor.position[0]==6 && c.motor.position[1]==1);
+    for(unsigned i=6;i<10;++i) (void)scb_test_alarm(&f.diagnostic,0);
     scb_core_tick(&c,4000);contains(&f,"DONE 110 COORDINATED");
     assert(c.motor.enabled && c.motor.referenced && !c.moving);
-    assert(c.motor.position[0]==13 && c.motor.position[1]==9);
+    assert(c.motor.position[0]==10 && c.motor.position[1]==3);
     cmd(&c,"@111 MOTOR_COORD 1 0 5 60 100 CONFIRM\n",5000);
     for(unsigned i=0;i<3;++i) (void)scb_test_alarm(&f.diagnostic,0);
-    scb_core_tick(&c,6000);assert(c.motor.position[0]==10 && c.motor.position[1]==12);
+    scb_core_tick(&c,6000);assert(c.motor.position[0]==10 && c.motor.position[1]==0);
     unsigned pulses=f.x_pulses+f.y_pulses;
     cmd(&c,"@112 MOTOR_COORD 1 0 5 60 100 CONFIRM\n",7000);
     assert(f.x_pulses+f.y_pulses==pulses && c.motor.referenced);contains(&f,"DONE 112 COORDINATED");
@@ -455,6 +500,7 @@ static void test_calibrated_timer_motion(void) {
     assert(!strcmp(c.fault,"LIMIT") && !c.motor.referenced);contains(&f,"QUANTIZATION_MARGIN");
 }
 int main(void) {
+    test_cartesian_runtime_mapping();
     test_calibrated_timer_motion();
     test_timer_diagnostics();
     test_board(); test_scan_covers_all_64_squares();

@@ -210,6 +210,7 @@ class TimerMcu(Mcu):
         self.steps=[0,0]; self.issued=[0,0];self.moving=False;self.armed=False
         self.started=threading.Event();self.finish=threading.Event();self.hold=False;self.stopped=False
         self.short_count=False
+        self.reference=True
     def request(self,command,**kwargs):
         if command=='MOTOR_STATUS':
             frame=super().request(command,**kwargs)
@@ -219,7 +220,7 @@ class TimerMcu(Mcu):
             return Frame('STATUS',1,f'armed={int(self.armed)} moving={int(self.moving)} magnet=0 fault=NONE')
         if command=='MTEST_STATUS':
             self.commands.append(command)
-            return Frame('STATUS',1,f'available=1 enabled={int(self.moving)} busy={int(self.moving)} failed=0 limit=10000')
+            return Frame('STATUS',1,f'available=1 enabled={int(self.moving)} busy={int(self.moving)} failed=0 limit=10000 reference={int(self.reference)}')
         if command.startswith('MTEST_AXIS '):
             self.commands.append(command);i=int(command.endswith('B'));n=self.steps[i]
             return Frame('STATUS',1,f'requested={n} issued={self.issued[i]} remaining={abs(n)-self.issued[i]} sps=0 dir={1 if n>0 else -1 if n<0 else 0} busy={int(self.moving and bool(n))}')
@@ -252,9 +253,25 @@ class IntegratedDiagnosticsTests(unittest.TestCase):
         return dict(cmd='motor_diag_run',steps=steps,start=100,maximum=200,acceleration=200,hardware_confirmed=True)
     def ready(self):
         self.enter();self.core.handle(dict(cmd='motor_diag_authorize',enabled=True))
+    def test_reference_profile_is_explicit_bounded_and_single_motor(self):
+        self.ready()
+        request=dict(cmd='motor_diag_run',steps=[32768,0],profile='reference',hardware_confirmed=True)
+        for changed in (dict(hardware_confirmed=False),dict(steps=[32769,0]),dict(steps=[16,16]),dict(start=6000)):
+            with self.assertRaises(ValueError): self.core.handle(dict(request,**changed))
+        self.assertNotIn('ARM',self.mcu.commands)
+        self.core.handle(request)
+        self.settle(lambda:self.core.motor_diagnostics.last_run is not None)
+        self.assertIn('MOTOR_TEST 32768 0 6000 12000 4800 0 CONFIRM16_REFERENCE',self.mcu.commands)
+        self.assertEqual(self.core.motor_diagnostics.last_run['profile'],[6000,12000,4800])
+        self.assertEqual(self.core.motor_diagnostics.last_run['issued'],[32768,0])
+    def test_reference_profile_requires_firmware_capability_before_arm(self):
+        self.mcu.reference=False;self.ready()
+        with self.assertRaisesRegex(ValueError,'capability'):
+            self.core.handle(dict(cmd='motor_diag_run',steps=[16,0],profile='reference',hardware_confirmed=True))
+        self.assertNotIn('ARM',self.mcu.commands)
     def test_independent_both_directions_and_persistent_measurements(self):
         self.ready()
-        for steps,dx,dy in [([16,0],1.,1.),([-16,0],-.9,-.9),([0,16],1.,-1.),([0,-16],-1.,1.)]:
+        for steps,dx,dy in [([16,0],1.,0.),([-16,0],-.9,0.),([0,16],0.,-1.),([0,-16],0.,1.)]:
             self.core.handle(self.request(steps))
             self.settle(lambda:self.core.motor_diagnostics.last_run is not None)
             run=self.core.motor_diagnostics.last_run
@@ -263,9 +280,9 @@ class IntegratedDiagnosticsTests(unittest.TestCase):
             self.core.handle(dict(cmd='motor_diag_measure',dx_mm=dx,dy_mm=dy,confirmed=True))
         records=MotorCalibration(self.core.motor_diagnostics.calibration.path).records()
         self.assertEqual(len(records),4)
-        self.assertEqual(records[0]['steps_per_mm'],8.)
-        self.assertAlmostEqual(records[1]['steps_per_mm'],16/1.8)
-        self.assertEqual([r['corexy_map_candidate'] for r in records],[[1,1],[1,1],[1,-1],[1,-1]])
+        self.assertEqual(records[0]['steps_per_mm'],16.)
+        self.assertAlmostEqual(records[1]['steps_per_mm'],16/.9)
+        self.assertEqual([r['axis_direction_candidate'] for r in records],[1,1,-1,-1])
         self.assertFalse(self.core.automatic_movement_readiness()['ready'])
         self.assertEqual(self.store.history()['total'],0)
     def test_confirmation_profile_and_calibration_guards(self):
@@ -317,11 +334,11 @@ class IntegratedDiagnosticsTests(unittest.TestCase):
     def test_invalid_storage_preserved_and_measurement_rejects_nonphysical_inputs(self):
         self.ready()
         run=dict(completed=True,steps=[16,0],issued=[16,0],profile=[100,200,200])
-        for dx,dy in ((0,0),(1,0),(float('nan'),1),(True,1)):
+        for dx,dy in ((0,0),(1,1),(0,1),(float('nan'),1),(True,1)):
             with self.assertRaises(ValueError): measurement(run,dx,dy,True)
         path=self.core.motor_diagnostics.calibration.path
         path.write_text('invalid file')
-        with self.assertRaises(ValueError): self.core.motor_diagnostics.calibration.save(measurement(run,1,1,True))
+        with self.assertRaises(ValueError): self.core.motor_diagnostics.calibration.save(measurement(run,1,0,True))
         self.assertEqual(path.read_text(),'invalid file')
 
 

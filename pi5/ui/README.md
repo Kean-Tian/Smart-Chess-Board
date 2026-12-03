@@ -116,18 +116,30 @@ prompts on the existing A/B +/- and Magnet ON controls. Each motor prompt defaul
 to 16 pulses, 100 start STEP/s, 200 maximum STEP/s and 200 STEP/s². Profiles are
 bounded to 10000 STEP/s and 32768 pulses with a nominal slow-start budget below
 29 s; the unchanged firmware 30 s watchdog remains authoritative. The teammate's
-6000/12000/4800 reference is preserved, but 12000 STEP/s is rejected. Confirm actual
+6000/12000/4800 reference requires the separate opt-in described below. Confirm actual
 1/16 wiring, approved phase current/supply, clearance and cutoff for each test.
 Magnet ON is a 1..1000 ms pulse (100 ms default); Magnet OFF uses STOP ALL. Opening
 or authorizing never energizes hardware. Cartesian/reference/square/transfer and
 normal automatic gameplay remain disabled. Old firmware keeps actuator controls
 disabled explicitly.
 
+Reference-profile diagnostic (service API, UI layout/defaults unchanged): after
+safe status and diagnostic authorization, explicitly confirm approved current/
+supply, actual 1/16 wiring, travel clearance and a physical cutoff, then send
+`{"cmd":"motor_diag_run","steps":[32768,0],"profile":"reference","hardware_confirmed":true}`.
+Choose the signed pulse count for the cleared travel; 32768 is the maximum, not
+a calibrated distance. Exactly one motor may run; `[0,-N]` selects reverse B.
+Firmware must advertise `reference=1`; the profile fixes 6000 start, 12000 maximum
+STEP/s and 4800 STEP/s². Short moves may never reach maximum speed. Ordinary and
+calibrated profiles retain their 10000 STEP/s cap. Existing STOP, watchdogs,
+ownership and automatic disable remain in force. Issued pulses do not prove motion.
+
 After a completed independent jog, open **Calibration / config** and tap the text
-to enter signed X/Y mm, confirm standard CoreXY geometry and save a measured
-candidate. Completed emitted pulses divided by `abs(dX)+abs(dY)` gives the standard
-CoreXY scale; arbitrary Cartesian movement must not use this formula. Repeat both
-directions to compare backlash and direction mapping. Records persist atomically
+to enter signed X/Y mm and save an independent lead-screw calibration candidate.
+A (STEP35/DIR34) controls X: scale = issued pulses / `abs(dX)`, with dY=0.
+B (STEP37/DIR36) is expected to control Y: verify physically, then use issued
+pulses / `abs(dY)`, with dX=0. Cross-axis or zero displacement is rejected.
+Repeat both directions to compare backlash and direction mapping. Records persist atomically
 in `motor_calibration.json` beside the existing player database, with profiles,
 units, mapping observations and verification status; no schema/game record is
 changed. Saving never applies controller settings or enables automated movement.
@@ -142,14 +154,18 @@ pi5/.venv/bin/python pi5/app/calibrated_motion.py --profile /tmp/scb-motion-prof
   --store "$HOME/.local/share/scb/motor_calibration.json" --confirm-measured
 ```
 
-Required runtime fields: separate A/B `scales` (emitted STEP/mm), signed CoreXY
-`map`, actual `microsteps`, measured `square_spacing_mm`, file/rank `board_axes`,
+Required runtime fields: `kinematics: "cartesian"`, separate A/X and B/Y `scales`
+(emitted STEP/mm), `map: [[sX,0],[0,sY]]` with independently measured +/-1 signs,
+actual `microsteps`, measured `square_spacing_mm`, file/rank `board_axes`,
 `a1_xy_mm`, X/Y `limits_mm`, approved mm/s and mm/s², `pulse_profile`, pickup,
 release and reference settling times. Transfer additionally needs measured piece
 radii, carriage radius, clearance/uncertainty, explicit mechanical exclusion zones
 (`[]` only after inspection), and worst-case timing overheads. `prepare` includes
 configuration/reference settling plus the initial fresh snapshot; `snapshot` bounds
 each subsequent fresh snapshot; `segment_overhead` includes serial/position queries.
+Legacy CoreXY profiles are rejected rather than converted. Preserve historical
+records; store newly measured axis parameters and new evidence. B/Y verification
+is still pending; no automatic readiness or calibration is inferred from A/X.
 
 Physical evidence is separate from software validation. After an **actual** check,
 record its operator and evidence location, one named check at a time:

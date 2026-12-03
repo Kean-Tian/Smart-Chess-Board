@@ -6,7 +6,7 @@
 #define SCB_TEST_MAX_STEPS 32768
 #define SCB_TEST_WAKE_US 100000U
 typedef struct { int32_t steps[2]; uint32_t start, maximum, acceleration;
-    bool coordinated,magnet_hold; } ScbTestPlan;
+    bool coordinated,magnet_hold,reference_profile; } ScbTestPlan;
 typedef struct {
     int32_t requested[2]; uint32_t issued[2], speed[2];
     int64_t position[2]; bool busy[2], enabled, failed;

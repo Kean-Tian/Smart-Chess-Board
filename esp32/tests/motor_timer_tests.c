@@ -7,12 +7,16 @@
 struct FakeTimer { bool enabled,running; uint64_t count,alarm; gptimer_event_callbacks_t cb;void *ctx; };
 static struct FakeTimer timers[2];
 static unsigned allocated,deleted,edges[2];
+static uint32_t delay_extra;
 static bool pins[49],fail_register=true,fail_count,fail_start;
 esp_err_t gpio_set_level(gpio_num_t pin,int high) {
     if(high && !pins[pin] && (pin==35 || pin==37)) { assert(!pins[38]);++edges[pin==37]; }
     pins[pin]=high;return ESP_OK;
 }
-void esp_rom_delay_us(uint32_t us) { assert(us==2); }
+void esp_rom_delay_us(uint32_t us) {
+    assert(us==2);
+    for(unsigned i=0;i<2;++i) if(timers[i].running) timers[i].count+=us+delay_extra;
+}
 esp_err_t gptimer_new_timer(const gptimer_config_t *c,gptimer_handle_t *out) {
     assert(c->resolution_hz==1000000 && allocated<2);*out=&timers[allocated++];return ESP_OK;
 }
@@ -65,5 +69,26 @@ int main(void) {
     a0=edges[0];b0=edges[1];
     for(unsigned i=0;i<25;++i) fire(0,true);
     assert(edges[0]==a0 && edges[1]-b0==25);assert(scb_motor_timer_stop(NULL));
+    p=(ScbTestPlan){.steps={32768,0},.start=6000,.maximum=12000,.acceleration=4800,.reference_profile=true};
+    assert(scb_motor_timer_start(NULL,&p));assert(timers[0].alarm==100166);
+    a0=edges[0];b0=edges[1];
+    for(unsigned i=1;i<=32768;++i) {
+        uint64_t rise=timers[0].alarm;fire(0,true);
+        assert(scb_motor_timer_state(NULL,&s));
+        assert(s.issued[0]==i && edges[0]-a0==i && edges[1]==b0);
+        if(i<32768) assert(timers[0].alarm-rise==1000000U/s.speed[0]);
+        if(i==16384) assert(s.speed[0]==12000); /* Long enough to reach cruise. */
+    }
+    assert(!timers[0].running && !s.busy[0]);assert(scb_motor_timer_stop(NULL));
+    p.steps[0]=-16;assert(scb_motor_timer_start(NULL,&p));assert(!pins[34]);
+    delay_extra=1000;fire(0,true); /* Overrun must rebase rather than catch up. */
+    assert(scb_motor_timer_state(NULL,&s));
+    assert(timers[0].alarm==timers[0].count+1000000U/s.speed[0]);
+    delay_extra=0;assert(scb_motor_timer_stop(NULL));
+    a0=edges[0];fire(0,true);assert(edges[0]==a0 && pins[38]);
+    p.steps[1]=1;assert(!scb_motor_timer_start(NULL,&p));p.steps[1]=0;
+    p.coordinated=true;assert(!scb_motor_timer_start(NULL,&p));p.coordinated=false;
+    p.start=5999;assert(!scb_motor_timer_start(NULL,&p));p.start=6000;
+    p.reference_profile=false;assert(!scb_motor_timer_start(NULL,&p));
     puts("GPTimer adapter tests passed (fake timer/GPIO; not ESP-IDF or physical verification).");
 }

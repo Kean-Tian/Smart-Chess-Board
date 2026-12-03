@@ -35,13 +35,16 @@ def pair(value,positive=False):
 def validate_profile(data):
     if not isinstance(data,dict): raise ValueError('A measured motion profile is required')
     p=copy.deepcopy(data)
+    if p.get('kinematics')!='cartesian':
+        raise ValueError('Independent Cartesian calibration required; legacy CoreXY profiles need remeasurement and new evidence')
     for key in ('scales','square_spacing_mm'): pair(p.get(key),True)
     pair(p.get('a1_xy_mm'))
     mapping=p.get('map');axes=p.get('board_axes')
     if (not isinstance(mapping,list) or len(mapping)!=2 or any(not isinstance(row,list) or len(row)!=2 for row in mapping)
-            or any(isinstance(v,bool) or v not in (-1,1) for row in mapping for v in row)
-            or sum(a*b for a,b in zip(*mapping))!=0):
-        raise ValueError('Measured CoreXY map needs orthogonal +/-1 rows for A/B')
+            or any(isinstance(v,bool) for row in mapping for v in row)
+            or mapping[0][0] not in (-1,1) or mapping[1][1] not in (-1,1)
+            or mapping[0][1]!=0 or mapping[1][0]!=0):
+        raise ValueError('Independent axes require map [[X direction,0],[0,Y direction]], directions +/-1')
     if (not isinstance(axes,list) or len(axes)!=2 or any(not isinstance(row,list) or len(row)!=2 for row in axes)
             or any(isinstance(v,bool) or v not in (-1,0,1) for row in axes for v in row)
             or any(sum(abs(v) for v in row)!=1 for row in axes)
@@ -222,6 +225,9 @@ def apply_profile(link,document,confirmed,cancelled=None):
     p=validate_profile(document['parameters']);missing=missing_checks(document)
     if missing: raise ValueError('Unverified calibration: '+', '.join(missing))
     stopped_status(link)
+    caps=values(link.request('MOTION_CAPS',timeout=.6))
+    if caps.get('axes')!='xy':
+        raise ValueError('Independent Cartesian firmware required before applying calibration')
     commands=['MOTOR_RESET','MOTOR_MAP '+' '.join(str(v) for row in p['map'] for v in row),
         'MOTOR_SCALE '+' '.join(format(v,'.12g') for v in p['scales']),
         'MOTOR_LIMITS '+' '.join(format(v,'.12g') for row in p['limits_mm'] for v in row),
@@ -326,7 +332,7 @@ def execute_transfer(link,document,fen,move,mask,cancelled,*,reference_square=No
 
 
 def template():
-    return dict(scales=[None,None],map=[[None,None],[None,None]],microsteps=16,
+    return dict(kinematics='cartesian',scales=[None,None],map=[[None,0],[0,None]],microsteps=16,
         square_spacing_mm=[None,None],a1_xy_mm=[None,None],board_axes=[[None,None],[None,None]],
         limits_mm=[[None,None],[None,None]],speed_mm_s=None,acceleration_mm_s2=None,
         pulse_profile=[None,None,None],pickup_us=None,release_us=None,reference_settle_us=None,
@@ -362,7 +368,8 @@ class CalibratedMotion:
         document=self.document or {}
         base=missing_checks(document);checks=missing_checks(document,True)
         capable=(link is not None and link is self.capability_link and
-                 self.capabilities.get('coordinated')=='1' and self.capabilities.get('transfer')=='1')
+                 self.capabilities.get('coordinated')=='1' and self.capabilities.get('transfer')=='1'
+                 and self.capabilities.get('axes')=='xy')
         geometry_error=''
         if document:
             try: transfer_settings(document['parameters'])

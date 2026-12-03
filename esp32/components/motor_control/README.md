@@ -1,7 +1,9 @@
 # CoreXY motor control component
 
-Current integration: the main ScbCore now uses this unchanged motor algorithm as
-its sole motor owner. It adds one-shot diagnostic calibration and safe-off/reference
+Current integration: ScbCore opts into `cartesian_axes=true` for independent
+A=X / B=Y lead screws with runtime diagonal direction signs and scales. Default
+`cartesian_axes=false` retains standalone CoreXY transforms and bench behavior.
+The shared scheduling, safety and travel checks are reused. ScbCore adds calibration and safe-off/reference
 policy; see [CoreXY integration](../../../docs/COREXY_INTEGRATION.md). The bench and
 its component-level hold-on-completion behavior are preserved. The original
 integration-boundary/history notes below describe the state before that handover.

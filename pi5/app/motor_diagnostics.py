@@ -22,6 +22,7 @@ class MotorDiagnostics:
         self.run_epoch = 0
         self.last_progress = 0.
         self.run_kind=''
+        self.run_max_sps=10000
         self.current_action=''
         self.saved=[]; self.storage_error=''
         if calibration:
@@ -42,15 +43,17 @@ class MotorDiagnostics:
         status = values(frame)
         if (frame.kind != 'STATUS' or status.get('required') != '127' or
                 not status.get('config', '').isdigit() or not 0 <= int(status['config']) <= 127):
-            raise ValueError('Controller calibration status unavailable; reviewed CoreXY firmware is required')
+            raise ValueError('Controller calibration status unavailable; reviewed motion firmware is required')
         if any(status.get(key) != '0' for key in ('enabled', 'moving')):
             raise ValueError('Motor outputs are not safely idle')
+        status['reference_profile'] = False
         if status.get('test')=='1':
             test=link.request('MTEST_STATUS',timeout=.6)
             capability=values(test)
             if (test.kind!='STATUS' or capability.get('available')!='1' or capability.get('limit')!='10000'
                     or any(capability.get(k)!='0' for k in ('enabled','busy','failed'))):
                 raise ValueError('GPTimer diagnostic capability unavailable')
+            status['reference_profile'] = capability.get('reference') == '1'
         return dict(status, position='No valid reference' if status.get('origin') != '1'
                     else 'Estimated only; hardware verification pending', fault=safe['fault'],
                     magnet=safe['magnet'])
@@ -104,7 +107,7 @@ class MotorDiagnostics:
             raise ValueError('Bounds: <=32768 pulses, 1..10000 SPS, acceleration 1..1000000, conservative duration <29 s')
 
     @staticmethod
-    def pulse_status(link):
+    def pulse_status(link, max_sps=10000):
         result={}
         for axis in ('A','B'):
             frame=link.request('MTEST_AXIS '+axis,timeout=.6)
@@ -112,7 +115,7 @@ class MotorDiagnostics:
             row=values(frame)
             row={key:int(row[key]) for key in ('requested','issued','remaining','sps','dir','busy')}
             if (abs(row['requested'])>32768 or not 0<=row['issued']<=abs(row['requested']) or
-                    row['remaining']!=abs(row['requested'])-row['issued'] or not 0<=row['sps']<=10000
+                    row['remaining']!=abs(row['requested'])-row['issued'] or not 0<=row['sps']<=max_sps
                     or row['busy'] not in (0,1) or row['dir'] not in (-1,0,1)):
                 raise ValueError('Invalid issued pulse report')
             result[axis]=row
@@ -127,7 +130,19 @@ class MotorDiagnostics:
         kind=request.get('operation','motor')
         self.run_kind=kind
         steps=request.get('steps'); profile=[request.get('start'),request.get('maximum'),request.get('acceleration')]
-        if kind=='motor': self.validate(steps,*profile)
+        reference_profile=request.get('profile')=='reference'
+        if request.get('profile') not in (None,'reference'):
+            raise ValueError('Unknown diagnostic profile')
+        if reference_profile:
+            if kind!='motor' or not self.status.get('reference_profile'):
+                raise ValueError('Reference-profile firmware capability required')
+            if any(v is not None for v in profile):
+                raise ValueError('Reference profile fixes rates at 6000/12000 STEP/s and 4800 STEP/s2')
+            self.validate(steps,6000,10000,4800)  # Preserve pulse/time/type bounds.
+            if sum(bool(v) for v in steps)!=1:
+                raise ValueError('Reference profile requires exactly one motor')
+            profile=[6000,12000,4800]
+        elif kind=='motor': self.validate(steps,*profile)
         elif kind=='magnet':
             ms=request.get('duration_ms')
             if isinstance(ms,bool) or not isinstance(ms,int) or not 1<=ms<=1000: raise ValueError('Magnet pulse must be 1..1000 ms')
@@ -136,20 +151,24 @@ class MotorDiagnostics:
         self.run_epoch=self.epoch; self.phase='running'; self.safe_acknowledged=False
         self.last_run=None; self.progress={}
         self.message='One bounded diagnostic request. Issued pulses do not prove physical movement.'
+        self.run_max_sps=12000 if reference_profile else 10000
         def execute():
             try:
                 stopped_status(link)
                 controller=link.request('MTEST_STATUS',timeout=.6)
                 if controller.kind!='STATUS' or any(values(controller).get(k)!='0' for k in ('enabled','busy','failed')):
                     raise ValueError('Diagnostic outputs not safely disabled')
+                if reference_profile and values(controller).get('reference')!='1':
+                    raise ValueError('Reference-profile firmware capability required')
                 if cancelled.is_set(): raise ValueError('Diagnostic canceled before ARM')
                 link.request('ARM',timeout=.6)
                 if cancelled.is_set(): raise ValueError('Diagnostic canceled after ARM')
                 if kind=='motor':
-                    cmd=f'MOTOR_TEST {steps[0]} {steps[1]} {profile[0]} {profile[1]} {profile[2]} 0 CONFIRM16'
+                    confirmation='CONFIRM16_REFERENCE' if reference_profile else 'CONFIRM16'
+                    cmd=f'MOTOR_TEST {steps[0]} {steps[1]} {profile[0]} {profile[1]} {profile[2]} 0 {confirmation}'
                     reply=link.request(cmd,timeout=30,wait_done=True)
                     if reply.kind!='DONE': raise ValueError('No pulse-completion DONE')
-                    rows=self.pulse_status(link)
+                    rows=self.pulse_status(link,12000 if reference_profile else 10000)
                     if any(rows[a]['issued']!=abs(steps[i]) or rows[a]['requested']!=steps[i] or rows[a]['busy'] for i,a in enumerate(('A','B'))):
                         raise ValueError('Completed pulse counts do not match request')
                     result=dict(completed=True,steps=steps,issued=[rows[a]['issued'] for a in ('A','B')],profile=profile,rows=rows,response=reply.payload)
@@ -179,7 +198,7 @@ class MotorDiagnostics:
         record=measurement(self.last_run,request.get('dx_mm'),request.get('dy_mm'),request.get('confirmed'))
         self.calibration.save(record)
         self.saved=self.calibration.records()[-8:]; self.storage_error=''
-        self.message=f"Saved {record['motor']} candidate {record['steps_per_mm']:.6g} STEP pulses/mm. Review forward/reverse backlash and CoreXY geometry; gameplay remains disabled."
+        self.message=f"Saved {record['motor']} candidate {record['steps_per_mm']:.6g} STEP pulses/mm. Review forward/reverse backlash and independent axis direction; gameplay remains disabled."
         return record
 
     def run_calibrated(self,request):
@@ -283,7 +302,7 @@ class MotorDiagnostics:
                     self.blocked_reason=str(exc); self.stop(link)
         if self.phase=='running' and self.run_kind=='motor' and not self.job and time.monotonic()-self.last_progress>.2:
             self.last_progress=time.monotonic()
-            self.job=(self.epoch,self.io.submit(self.pulse_status,self.link))
+            self.job=(self.epoch,self.io.submit(self.pulse_status,self.link,self.run_max_sps))
         elif (self.phase=='running' and self.run_kind=='calibrated' and self.current_action in ('xy','square','origin','position')
                 and not self.job and time.monotonic()-self.last_progress>.2):
             self.last_progress=time.monotonic()

@@ -42,6 +42,7 @@ static bool power_off(ScbCore *c) {
 }
 
 static ScbMotorResult motor_initialize(ScbCore *c, int64_t now) {
+    c->motor_config.cartesian_axes=true; /* Production: independent A=X, B=Y lead screws. */
     const ScbMotorPins pins = {.step = {SCB_PIN_X_STEP, SCB_PIN_Y_STEP},
         .dir = {SCB_PIN_X_DIR, SCB_PIN_Y_DIR}, .enable = SCB_PIN_MOTOR_EN};
     return scb_motor_init(&c->motor, (ScbMotorIo){c->io.ctx, c->io.write},
@@ -251,7 +252,7 @@ static bool require_armed(ScbCore *c, unsigned id, int64_t now) {
     return true;
 }
 
-/* Calibration parsing is separate from the unchanged CoreXY algorithms. */
+/* Runtime signs/scales for independent Cartesian axes; no assumed calibration. */
 static bool number(const char *text, double *value) {
     char *end; errno = 0; *value = strtod(text, &end);
     return !errno && end != text && !*end && isfinite(*value);
@@ -270,8 +271,7 @@ static bool configure_motor(ScbCore *c, char **args, unsigned n, unsigned id, in
     for (unsigned i = 1; i < n; ++i) if (!number(args[i], &v[i-1])) goto bad;
     unsigned field = 0;
     if (!strcmp(cmd, "MOTOR_MAP") && n == 5) {
-        for (unsigned i = 0; i < 4; ++i) if (v[i] != 1 && v[i] != -1) goto bad;
-        if (v[0]*v[2] + v[1]*v[3] != 0) goto bad;
+        if ((v[0]!=1 && v[0]!=-1) || v[1]!=0 || v[2]!=0 || (v[3]!=1 && v[3]!=-1)) goto bad;
         for (unsigned i = 0; i < 4; ++i) c->motor_config.map[i/2][i%2] = (int)v[i];
         field = 1;
     } else if (!strcmp(cmd, "MOTOR_SCALE") && n == 3 && v[0] > 0 && v[1] > 0) {
@@ -333,7 +333,7 @@ static void command(ScbCore *c, char *line, int64_t now) {
     if (!strcmp(cmd,"MOTION_CAPS") && n==1) {
         ScbTestState s;
         unsigned ready=c->io.test_state && c->io.test_state(c->io.ctx,&s);
-        emit(c,"STATUS %u coordinated=%u transfer=%u max_sps=10000 move_us=30000000 magnet_us=5000000 hold_us=5000000",id,ready,ready);
+        emit(c,"STATUS %u coordinated=%u transfer=%u axes=xy max_sps=10000 move_us=30000000 magnet_us=5000000 hold_us=5000000",id,ready,ready);
         return;
     }
     if (!strcmp(cmd,"MOTION_BEGIN") && n==3) {
@@ -388,7 +388,7 @@ static void command(ScbCore *c, char *line, int64_t now) {
     if (!strcmp(cmd,"MTEST_STATUS") && n==1) {
         ScbTestState s;
         bool available=c->io.test_state && c->io.test_state(c->io.ctx,&s);
-        emit(c,"STATUS %u available=%u enabled=%u busy=%u failed=%u limit=10000",id,
+        emit(c,"STATUS %u available=%u enabled=%u busy=%u failed=%u limit=10000 reference=1",id,
              available,available && s.enabled,available && (s.busy[0]||s.busy[1]),available && s.failed);
         return;
     }
@@ -403,10 +403,11 @@ static void command(ScbCore *c, char *line, int64_t now) {
         if (!require_armed(c,id,now)) return;
         if (c->magnet || c->motor.enabled || c->snapshot_pending) { reply(c,"ERR",id,"BUSY"); return; }
         long v[5];
-        if (strcmp(args[6],"0") || strcmp(args[7],"CONFIRM16")) goto bad_args;
+        bool reference=!strcmp(args[7],"CONFIRM16_REFERENCE");
+        if (strcmp(args[6],"0") || (!reference && strcmp(args[7],"CONFIRM16"))) goto bad_args;
         for(unsigned i=0;i<5;++i) if(!integer(args[i+1],-1000000,1000000,&v[i])) goto bad_args;
         ScbTestPlan p={.steps={(int32_t)v[0],(int32_t)v[1]},.start=(uint32_t)v[2],
-                      .maximum=(uint32_t)v[3],.acceleration=(uint32_t)v[4]};
+                      .maximum=(uint32_t)v[3],.acceleration=(uint32_t)v[4],.reference_profile=reference};
         if (!scb_test_valid(&p)) goto bad_args;
         if (!c->io.test_start || !c->io.test_state || !c->io.test_stop) { reply(c,"ERR",id,"UNAVAILABLE"); return; }
         if (!power_off(c)) { scb_core_fault(c,"GPIO"); return; }
@@ -521,7 +522,7 @@ static void command(ScbCore *c, char *line, int64_t now) {
     if (!strcmp(cmd, "MOTOR_STATUS") && n == 1) {
         ScbTestState test_state;
         unsigned test=c->io.test_state && c->io.test_state(c->io.ctx,&test_state);
-        emit(c, "STATUS %u config=%u required=%u origin=%u enabled=%u moving=%u microsteps=%u verified=0 test=%u", id,
+        emit(c, "STATUS %u config=%u required=%u origin=%u enabled=%u moving=%u microsteps=%u verified=0 test=%u kinematics=cartesian", id,
              c->calibration_fields, SCB_MOTOR_CALIBRATION_FIELDS, c->motor.referenced,
              c->motor.enabled, c->motor.moving, c->microsteps,test); return;
     }
@@ -665,7 +666,7 @@ void scb_core_feed(ScbCore *c, const void *bytes, size_t len, int64_t now) {
     }
 }
 
-/* Cooperative single-owner CoreXY advancement; no delays or catch-up bursts. */
+/* Cooperative single-owner Cartesian advancement; no delays or catch-up bursts. */
 static bool motion_watchdogs(ScbCore *c, int64_t now) {
     if(c->transfer_deadline && now>=c->transfer_deadline) { scb_core_fault(c,"TRANSFER_TIMEOUT");return false; }
     if ((c->armed || c->moving || c->magnet) && now - c->last_ping >= SCB_LINK_TIMEOUT_US) {

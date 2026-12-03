@@ -19,26 +19,23 @@ def measurement(run, dx, dy, confirmed):
         raise ValueError('Enter finite signed X/Y displacement in mm')
     if abs(dx)+abs(dy)==0:
         raise ValueError('Zero displacement cannot calibrate steps/mm; inspect for stall/backlash')
-    if dx==0 or dy==0:
-        raise ValueError('Independent standard CoreXY motion must change both X and Y; verify mechanics before using this formula')
     a,b=run['steps']
-    if bool(a)==bool(b): raise ValueError('Measure A or B independently before mapping CoreXY')
+    if bool(a)==bool(b): raise ValueError('Measure A/X or B/Y independently before calibrating')
+    displacement,cross_axis=(dx,dy) if a else (dy,dx)
+    if displacement==0 or cross_axis!=0:
+        raise ValueError('Independent lead screws require A to move X only and B to move Y only; verify the axis and record cross-axis motion separately')
     n=run['issued'][0 if a else 1]
     if not n: raise ValueError('No issued pulses are available')
-    # Candidate is valid only for operator-confirmed standard CoreXY geometry.
     direction=1 if (a or b)>0 else -1
+    axis_direction=(1 if displacement>0 else -1)*direction
     return dict(motor='A' if a else 'B', direction=direction,
+                kinematics='cartesian',axis='X' if a else 'Y',
                 issued_pulses=n, delta_x_mm=dx, delta_y_mm=dy,
-                steps_per_mm=n/(abs(dx)+abs(dy)), units='emitted STEP pulses/mm',
-                diagonal_ratio=abs(dx)/abs(dy) if dy else None,
+                steps_per_mm=n/abs(displacement), units='emitted STEP pulses/mm',
                 direction_observation=[1 if dx>0 else -1 if dx<0 else 0,1 if dy>0 else -1 if dy<0 else 0],
-                corexy_map_candidate=[(1 if dx>0 else -1)*direction,(1 if dy>0 else -1)*direction],
-                diagonal_asymmetry=abs(abs(dx)-abs(dy))/(abs(dx)+abs(dy)),
+                axis_direction_candidate=axis_direction,
                 profile=run['profile'], microsteps=16, hardware_confirmation='operator declared',
-                motor_configuration=dict(model='28BYJ-48',wiring='four-wire bipolar',rated_voltage_v=5,
-                                         driver='A4988',microsteps=16,nominal_full_steps_rev=2048,
-                                         nominal_step_pulses_rev=32768,pulley_geometry='unknown'),
-                verification='operator measured; CoreXY consistency/backlash review required',
+                verification='operator measured independent axis; direction/backlash review required',
                 automated_movement_ready=False, timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat())
 
 
@@ -90,7 +87,7 @@ class MotorCalibration:
         with self.locked():
             self.records();data=self.document();previous=data.get('motion_profile',{})
             data['motion_profile']=dict(parameters=p,fingerprint=digest,
-                evidence=previous.get('evidence',{}) if previous.get('fingerprint')==digest else {})
+                evidence=previous.get('evidence',{}) if previous.get('fingerprint')==digest and previous.get('parameters')==p else {})
             self.write(data)
         return self.profile()
     def attest(self,check,operator,reference,confirmed):
