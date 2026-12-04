@@ -88,6 +88,7 @@ class UiCore:
         self.led_context = None
         self.setup_leds = SetupLeds()
         self.setup_page = False
+        self.setup_led_reason = "Open Set up the board"
         self.setup_pending = False
         self.automatic_motion = (os.environ.get("SCB_AUTOMATIC_MOTION") == "1"
                                  if automatic_motion is None else automatic_motion)
@@ -193,12 +194,22 @@ class UiCore:
         s = self.session
         idle = (self.board_status.get("fault") == "NONE" and
                 all(self.board_status.get(k) == "0" for k in ("armed", "moving", "magnet")))
-        eligible = (self.setup_page and s.game is not None and s.starting_position == "custom"
-                    and s.game_id is None and not s.active and not s.paused and s.fresh()
-                    and isinstance(s.mask, int) and not isinstance(s.mask, bool) and 0 <= s.mask < (1 << 64)
-                    and self.link is not None and not self.fault and idle
-                    and not self.led_diagnostics.owned and not self.motor_diagnostics.owned
-                    and not self.motion_job and not s.motion_active and not self.stop_job)
+        conditions=(
+            (self.setup_page, "Setup page LED request is disabled"),
+            (s.game is not None and s.starting_position == "custom", "Prepare a Custom position first"),
+            (s.game_id is None and not s.active and not s.paused, "A game has already started or is paused"),
+            (s.fresh(), "Waiting for fresh board occupancy"),
+            (isinstance(s.mask,int) and not isinstance(s.mask,bool) and 0<=s.mask<(1<<64), "Board occupancy unavailable"),
+            (self.link is not None, "Board disconnected"),
+            (not self.fault, "Resolve the board fault"),
+            (idle, "Waiting for idle motor and magnet status"),
+            (not self.led_diagnostics.owned, "Exit LED Test first"),
+            (not self.motor_diagnostics.owned, "Exit Motor Test first"),
+            (not self.motion_job and not s.motion_active and not self.stop_job, "Waiting for movement or STOP completion"))
+        self.setup_led_reason=next((reason for ok,reason in conditions if not ok), "")
+        eligible=not self.setup_led_reason
+        if self.setup_leds.blocked:
+            self.setup_led_reason="LED command failed; reconnect or reset the fault"
         self.setup_leds.update(self.link, (s.generation, s.initial_fen) if eligible else None,
                                placement_colors(s.initial_fen, s.mask) if eligible else None)
         if self.led_diagnostics.owned:
@@ -816,7 +827,8 @@ class UiCore:
         # 诊断页面复用同一串口，不另开连接，也不会驱动电机或修改局面。
         state = self.session.state()
         state['calibrated_motion']=self.calibrated_motion.state()
-        state["setup_leds"] = self.setup_leds.state()
+        state["setup_leds"] = dict(self.setup_leds.state(), page_enabled=self.setup_page,
+                                   blocked_reason=self.setup_led_reason)
         age = None if self.session.board_at is None else max(0, round((self.now() - self.session.board_at) * 1000))
         state.update({"type": "state", "board_connected": self.link is not None,
                       "board_known": self.session.fresh(),

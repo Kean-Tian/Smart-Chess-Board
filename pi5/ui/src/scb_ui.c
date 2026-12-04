@@ -70,6 +70,7 @@ static lv_obj_t *port_dropdown;
 static lv_obj_t *review_count, *review_move, *review_previous, *review_next, *continue_button;
 static lv_obj_t *piece_images[64], *sensor_tiles[64], *custom_tiles[64], *setup_tiles[64];
 static uint64_t setup_expected;
+static uint32_t setup_led_sync_at;
 static lv_obj_t *coaching_buttons[2], *coaching_text, *coaching_retry;
 static lv_obj_t *guidance_buttons[3], *scan_button, *sensor_detail, *sensor_timing, *computer_confirm;
 static lv_obj_t *additional_action_label, *sensor_evidence_label;
@@ -935,6 +936,13 @@ static void refresh_live(void) {
     }
     if(current == UI_BOARD_SETUP) {
         /* 新鲜占用匹配且人工确认后才启用 Start，后台还会再次检查。 */
+        if(position.custom && online && !local_notice[0] && !error[0]) {
+            char reason[160];
+            if(ui_json_text(&bridge,bridge.state,"$.setup_leds.blocked_reason",reason,sizeof(reason)) && reason[0]) {
+                size_t used=strlen(message);
+                snprintf(message+used,sizeof(message)-used,"\nSetup LEDs: %s",reason);
+            }
+        }
         bool ready = state_flag("$.ready") && known;
         if(!ready) config.verified = false;
         if(check_button) disable(check_button, !online || !board_connected || state_flag("$.usb_busy"));
@@ -1536,6 +1544,15 @@ void scb_ui_submit(void) {
 void scb_ui_tick(void) {
     /* 主循环反复调用：收后台消息，按结果跳转并更新实时显示。 */
     last_changes = ui_bridge_poll(&bridge, lv_tick_get());
+    /* Page entry can precede service preparation or reconnection. Retry only
+     * visibility until the service acknowledges it; do not bypass its gates. */
+    if(current==UI_BOARD_SETUP && service_online() && lv_tick_elaps(setup_led_sync_at)>=500) {
+        bool desired=position.custom && !config.reconnecting && !state_flag("$.active");
+        if(desired!=state_flag("$.setup_leds.page_enabled")) {
+            setup_led_sync_at=lv_tick_get();
+            command("{\"cmd\":\"setup_leds\",\"enabled\":%s}",desired ? "true" : "false");
+        }
+    }
     if(last_changes & SCB_BRIDGE_POSITION) position_reply();
     if(last_changes & SCB_BRIDGE_PRESETS) preset_reply();
     if(position.preset_pending && !service_online()) {
