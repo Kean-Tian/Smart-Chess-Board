@@ -76,5 +76,21 @@ int main(void) {
  assert(scb_core_init(&c,io,100));
  command(&c,"PING\nARM\nMAGNET_PULSE 1000 CONFIRM\n",1000);
  scb_core_tick(&c,1001000);assert(!c.magnet&&!levels[33]&&!c.fault[0]);
+ /* Like the bench demo: the magnet does not depend on motor enable state. */
+ assert(scb_core_init(&c,io,100));
+ command(&c,"PING\nARM\n",1000);c.motor.enabled=true;c.motor_enabled_at=1000;
+ command(&c,"MTEST_MAGNET ON\n",2000);assert(c.magnet&&levels[33]&&!c.fault[0]);
+ assert(scb_core_init(&c,io,100));
+ command(&c,"PING\nARM\n",1000);c.motor.enabled=true;c.motor_enabled_at=1000;
+ command(&c,"MAGNET ON\n",2000);assert(c.magnet&&levels[33]&&!c.fault[0]);
+ /* Plain MAGNET ON stays ON through a whole Motor Test; only the motors are released. */
+ assert(scb_core_init(&c,io,100));
+ command(&c,"PING\nARM\nMAGNET ON\nMOTOR_TEST 100 0 3000 10000 4800 0 CONFIRM16\n",1000);
+ assert(c.moving&&c.magnet&&levels[33]&&!levels[38]);
+ while(motor.state.busy[0]) scb_test_alarm(&motor,0);
+ scb_core_tick(&c,2000);assert(!c.moving&&c.magnet&&levels[33]&&levels[38]&&!c.fault[0]);
+ /* Return-to-origin still requires the magnet OFF, and STOP still releases it. */
+ command(&c,"MTEST_RETURN -90 45 6000 10000 4800 0 CONFIRM16\n",3000);assert(!c.moving&&levels[33]);
+ command(&c,"STOP\n",4000);assert(!c.magnet&&!levels[33]&&levels[38]);
  return 0;
 }

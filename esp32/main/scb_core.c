@@ -451,7 +451,8 @@ static void command(ScbCore *c, char *line, int64_t now) {
     }
     if ((!strcmp(cmd,"MOTOR_TEST") || !strcmp(cmd,"MTEST_RETURN")) && n==8) {
         if (!require_armed(c,id,now)) return;
-        if ((c->magnet && (!c->diagnostic_magnet_latched || strcmp(cmd,"MOTOR_TEST"))) || c->motor.enabled || c->snapshot_pending) { reply(c,"ERR",id,"BUSY"); return; }
+        // 和 demo 一样：电磁铁开着也能跑电机测试，电磁铁保持不变；回零（MTEST_RETURN）仍要求电磁铁关闭
+        if ((c->magnet && strcmp(cmd,"MOTOR_TEST")) || c->motor.enabled || c->snapshot_pending) { reply(c,"ERR",id,"BUSY"); return; }
         long v[5];
         bool reference=!strcmp(args[7],"CONFIRM16_REFERENCE");
         if (strcmp(args[6],"0") || (!reference && strcmp(args[7],"CONFIRM16"))) goto bad_args;
@@ -462,10 +463,10 @@ static void command(ScbCore *c, char *line, int64_t now) {
             if (reference) goto bad_args;
             p.coordinated=true;
         }
-        p.magnet_hold=c->diagnostic_magnet_latched;
+        p.magnet_hold=c->magnet;  // 开始运动时电磁铁是什么状态就保持什么状态
         if (!scb_test_valid(&p)) goto bad_args;
         if (!c->io.test_start || !c->io.test_state || !c->io.test_stop) { reply(c,"ERR",id,"UNAVAILABLE"); return; }
-        if (!c->diagnostic_magnet_latched && !power_off(c)) { scb_core_fault(c,"GPIO"); return; }
+        if (!c->magnet && !power_off(c)) { scb_core_fault(c,"GPIO"); return; }
         if (!c->io.test_start(c->io.ctx,&p)) { scb_core_fault(c,"MOTOR_TIMER"); reply(c,"ERR",id,"MOTOR_TIMER"); return; }
         c->test_motion=c->moving=true; c->move_id=id; c->move_started=now;
         reply(c,"ACK",id,"MOTOR_TEST"); return;
@@ -476,7 +477,7 @@ static void command(ScbCore *c, char *line, int64_t now) {
         if (on && (c->fault[0] || !c->armed || now-c->last_ping>=SCB_LINK_TIMEOUT_US)) {
             reply(c,"ERR",id,"NOT_ARMED");return;
         }
-        if (on && (c->diagnostic_deadline || c->transfer_deadline || c->motor.enabled ||
+        if (on && (c->diagnostic_deadline || c->transfer_deadline ||
                    (c->moving && (!c->test_motion || c->tracked_motion)))) {
             reply(c,"ERR",id,"BUSY");return;
         }
@@ -488,7 +489,7 @@ static void command(ScbCore *c, char *line, int64_t now) {
     }
     if (!strcmp(cmd,"MTEST_MAGNET_ON") && n==1) {
         if (!require_armed(c,id,now)) return;
-        if (c->motor.enabled || c->magnet || c->transfer_deadline || c->diagnostic_deadline) {
+        if (c->magnet || c->transfer_deadline || c->diagnostic_deadline) {
             reply(c,"ERR",id,"BUSY"); return;
         }
         if (!c->io.write(c->io.ctx,SCB_PIN_MAGNET,true)) { scb_core_fault(c,"GPIO"); return; }
@@ -500,7 +501,7 @@ static void command(ScbCore *c, char *line, int64_t now) {
         if (!require_armed(c,id,now)) return;
         long ms;
         if (!integer(args[1],1,1000,&ms) || strcmp(args[2],"CONFIRM")) goto bad_args;
-        if (c->motor.enabled || c->magnet || c->snapshot_pending) { reply(c,"ERR",id,"BUSY"); return; }
+        if (c->magnet || c->snapshot_pending) { reply(c,"ERR",id,"BUSY"); return; }
         if (!c->io.write(c->io.ctx,SCB_PIN_MAGNET,true)) { scb_core_fault(c,"GPIO"); return; }
         c->magnet=true; c->magnet_started=now; c->magnet_pulse_until=now+ms*1000;
         reply(c,"ACK",id,"MAGNET_PULSE"); return;
@@ -701,7 +702,6 @@ static void command(ScbCore *c, char *line, int64_t now) {
         bool on = !strcmp(args[1], "ON");
         if (c->moving) { reply(c, "ERR", id, "BUSY"); return; }
         if (on && !require_armed(c, id, now)) return;
-        if (on && c->motor.enabled && !c->transfer_deadline) { reply(c,"ERR",id,"MOTOR_ACTIVE"); return; }
         if (!c->io.write(c->io.ctx, SCB_PIN_MAGNET, on)) { scb_core_fault(c, "GPIO"); return; }
         if (on && !c->magnet) { c->magnet_started = now; c->magnet_pulse_until=0; }
         if (!on) c->magnet_pulse_until=0;
@@ -816,7 +816,7 @@ static void motion_tick(ScbCore *c, int64_t now) {
             c->motor_enabled_at=now; /* At most the existing 5 s idle hold. */
             reply(c,"DONE",c->move_id,"COORDINATED");return;
         }
-        if(c->test_motion && c->diagnostic_magnet_latched && c->io.test_finish) {
+        if(c->test_motion && c->magnet && c->io.test_finish) {  // 运动结束：电磁铁开着就只关电机，电磁铁保持
             if(!c->io.test_finish(c->io.ctx)) {
                 scb_core_fault(c,"GPIO");return;
             }
