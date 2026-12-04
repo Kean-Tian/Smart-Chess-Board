@@ -110,6 +110,25 @@ class Game:
         except UnicodeEncodeError:
             return False
 
+    def insufficient_material(self):
+        # 只认明确无法将死的组合，不把“很难赢”当和棋。
+        pieces = []
+        for rank, row in enumerate(self.fen().split()[0].split("/")):
+            file = 0
+            for piece in row:
+                if piece.isdigit():
+                    file += int(piece)
+                    continue
+                if piece.lower() != "k":
+                    pieces.append((piece.lower(), (rank + file) % 2))
+                file += 1
+        if not pieces:
+            return True
+        if len(pieces) == 1:
+            return pieces[0][0] in {"b", "n"}
+        # 只有象，且所有象都走同一种颜色的格子。
+        return all(piece == "b" for piece, _ in pieces) and len({color for _, color in pieces}) == 1
+
     # Read check, checkmate, stalemate and supported draw conditions from the rules layer.
     # 读取当前局面的将军、结束和和棋状态。
     def status(self):
@@ -117,6 +136,8 @@ class Game:
             return "Checkmate. White wins." if self.fen().split()[1] == "b" else "Checkmate. Black wins."
         if self.rules.scb_rules_is_stalemate(self.handle):
             return "Stalemate. Draw (1/2-1/2). The player to move has no legal moves and is not in check. Game over."
+        if self.insufficient_material():
+            return "Insufficient material. Draw (1/2-1/2). Neither side can checkmate. Game over."
         if self.rules.scb_rules_is_draw(self.handle):
             return "Draw by repetition or the 50-move rule."
         if self.rules.scb_rules_is_in_check(self.handle):

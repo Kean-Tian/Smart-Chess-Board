@@ -78,7 +78,7 @@ static char local_notice[256], port_options[1600];
 static unsigned last_changes;
 static uint32_t last_live_refresh;
 static bool end_dialog_open;
-static bool instruction_stalemate;
+static bool instruction_draw;
 static int led_color_choice, led_pending_screen = -1;
 static lv_obj_t *led_tiles[64], *led_summary, *led_message, *led_controls[8], *led_entry[3];
 static struct {
@@ -698,20 +698,23 @@ static void coaching_page(void) {
                             "retry-ai-coach", A_COACH_RETRY, 0, NULL);
     text(root(), "Advice does not move pieces or change the game.\nYou can continue if the service is unavailable.", 32, 1166, 656, 20, MUTED);
 }
-// 困毙由棋规库判断，界面只读取结果。
-static bool stalemate_state(void) {
+// 困毙和棋力不足共用结束页，原因分别显示。
+static bool draw_end_state(void) {
     char status[192];
     return service_online() && ui_json_text(&bridge, bridge.state, "$.game_status", status, sizeof(status)) &&
-           !strncmp(status, "Stalemate.", 10);
+           (!strncmp(status, "Stalemate.", 10) || !strncmp(status, "Insufficient material.", 22));
 }
 // 显示电脑走法和额外操作。
 static void instructions(void) {
-    instruction_stalemate = stalemate_state();
-    if(instruction_stalemate) {
-        shell("Game over / Stalemate", "Draw (1/2-1/2). No further moves are required.");
+    instruction_draw = draw_end_state();
+    if(instruction_draw) {
+        char reason[192];
+        ui_json_text(&bridge, bridge.state, "$.game_status", reason, sizeof(reason));
+        bool material = !strncmp(reason, "Insufficient material.", 22);
+        shell(material ? "Game over / Material draw" : "Game over / Stalemate", "Draw (1/2-1/2). No further moves are required.");
         lv_obj_t *panel = box(root(), 32, 290, 656, 530, PAPER, 24);
-        text(panel, "STALEMATE", 24, 28, 608, 40, INK);
-        text(panel, "The player to move has no legal moves, but their king is not in check.\n\nThe game has ended in a draw. Both clocks are stopped.\n\nThe result and accepted moves are saved in History.", 24, 110, 608, 28, INK);
+        text(panel, material ? "INSUFFICIENT MATERIAL" : "STALEMATE", 24, 28, 608, material ? 28 : 40, INK);
+        text(panel, material ? "Neither side has enough material to checkmate.\n\nThe game has ended in a draw. Both clocks are stopped.\n\nThe result and accepted moves are saved in History." : "The player to move has no legal moves, but their king is not in check.\n\nThe game has ended in a draw. Both clocks are stopped.\n\nThe result and accepted moves are saved in History.", 24, 110, 608, 28, INK);
         button(root(), "View game history", 32, 900, 656, 88, true, "stalemate-history", A_NAV, UI_HISTORY, "history");
         button(root(), "Return to current game", 32, 1012, 656, 88, false, "stalemate-game", A_NAV, UI_GAME, "game");
         return;
@@ -950,7 +953,7 @@ static void refresh_live(void) {
         ui_json_text(&bridge, bridge.state, "$.computer_move", wanted, sizeof(wanted));
         ui_json_text(&bridge, bridge.state, "$.engine_error", engine_error, sizeof(engine_error));
         if(!online) label_value(title_label, "Service disconnected");
-        else if(stalemate_state()) label_value(title_label, "Stalemate / Draw");
+        else if(draw_end_state()) label_value(title_label, "Draw / Game over");
         else if(!active) label_value(title_label, ui_json_int(&bridge, bridge.state, "$.game_id", 0) > 0 ? "Game ended" : "No active game");
         else label_value(title_label, paused ? "Game paused" : strstr(fen, " w ") ? "White to move" : "Black to move");
         for(int i = 0; i < 2; ++i) {
@@ -1003,7 +1006,7 @@ static void refresh_live(void) {
                              ui_json_int(&bridge, bridge.state, "$.black_ms", -1) == 0;
         disable(pause_button, !active || (paused && (!state_flag("$.synced") || clock_expired)));
         disable(end_button, !active);
-        disable(move_button, !stalemate_state() && (!active || paused || !known || state_flag("$.motion_busy")));
+        disable(move_button, !draw_end_state() && (!active || paused || !known || state_flag("$.motion_busy")));
         button_value(pause_button, paused ? "Resume" : "Pause");
         for(int i = 0; i < 3; ++i) if(guidance_buttons[i]) {
             const char *path = i == 2 ? "$.guidance_human" : i ? "$.guidance_black" : "$.guidance_white";
@@ -1012,7 +1015,7 @@ static void refresh_live(void) {
             button_value(guidance_buttons[i], value);
             disable(guidance_buttons[i], !active);
         }
-        button_value(move_button, stalemate_state() ? "Game result / instructions" : wanted[0] ? "Computer move / instructions" : "Confirm move");
+        button_value(move_button, draw_end_state() ? "Game result / instructions" : wanted[0] ? "Computer move / instructions" : "Confirm move");
     }
     if(current == UI_GAME || current == UI_COACHING) {
         for(int i = 0; i < 2; ++i) if(coaching_buttons[i]) {
@@ -1139,9 +1142,9 @@ static void refresh_live(void) {
         else if(online && !error[0]) snprintf(message, sizeof(message), "%s", !known ? "Occupancy unavailable / no fresh scan" : mask ? "Live sensor data / tap a square" : "Empty board / valid sensor data");
     }
     if(current == UI_INSTRUCTIONS) {
-        // 走法完成后若困毙，替换旧说明，隐藏执行与确认操作。
-        bool terminal = stalemate_state();
-        if(terminal != instruction_stalemate) {
+        // 确认和棋后替换旧说明，不再要求执行走法。
+        bool terminal = draw_end_state();
+        if(terminal != instruction_draw) {
             scb_ui_show(terminal ? UI_INSTRUCTIONS : UI_GAME);
             return;
         }
@@ -1382,7 +1385,7 @@ static void click(lv_event_t *event) {
         case A_CONFIRM_MOVE:
             { char wanted[8];
               ui_json_text(&bridge, bridge.state, "$.computer_move", wanted, sizeof(wanted));
-              scb_ui_show(stalemate_state() || wanted[0] ? UI_INSTRUCTIONS : UI_MOVE_EDITOR); }
+              scb_ui_show(draw_end_state() || wanted[0] ? UI_INSTRUCTIONS : UI_MOVE_EDITOR); }
             break;
         case A_PROMOTE: {
             char move[8];

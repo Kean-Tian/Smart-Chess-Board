@@ -16,9 +16,9 @@ def captured_square(fen, move):
 
 
 def frame(session):
-    # 困毙和棋后全盘红灯，准备新局后清除。
+    # 困毙或棋力不足后全盘红灯，准备新局后清除。
     if (session.game_id is not None and session.result == "1/2-1/2"
-            and session.reason.startswith("Stalemate.")):
+            and session.reason.startswith(("Stalemate.", "Insufficient material."))):
         return (RED,) * 64
     pixels=[OFF]*64
     command=session.feedback_command.split()
