@@ -27,6 +27,35 @@ class PressLink(DiagnosticLink):
 
 
 class DirectionTests(unittest.TestCase):
+    def test_safe_error_can_reread_and_restore_direction_readiness(self):
+        executor=ImmediateExecutor();link=DiagnosticLink()
+        diagnostic=MotorDiagnostics(executor,executor)
+        diagnostic.simple_session=True;diagnostic.enter(link);diagnostic.update(link)
+        diagnostic.blocked_reason='Previous transient status read failed'
+        diagnostic.stop(link);diagnostic.update(link)
+        self.assertEqual(diagnostic.phase,'error')
+        self.assertTrue(diagnostic.safe_acknowledged)
+        diagnostic.refresh();diagnostic.update(link)
+        self.assertEqual(diagnostic.phase,'idle')
+        self.assertTrue(diagnostic.state()['confirmation_available'])
+        self.assertEqual(diagnostic.blocked_reason,'')
+        diagnostic.safe_acknowledged=False;diagnostic.phase='error'
+        with self.assertRaises(ValueError): diagnostic.refresh()
+
+    def test_normal_poll_does_not_block_read_only_motor_setup(self):
+        from types import SimpleNamespace
+        from ui_service import UiCore
+        from concurrent.futures import Future
+        executor=ImmediateExecutor();link=DiagnosticLink()
+        diagnostic=MotorDiagnostics(executor,executor)
+        core=SimpleNamespace(notice='',motor_diagnostics=diagnostic,
+                             session=SimpleNamespace(active=False,paused=False,motion_active=False),
+                             motion_job=None,stop_job=None,led_diagnostics=SimpleNamespace(owned=False),
+                             fault='',link=link,job=Future())
+        UiCore.handle_motor_diagnostic(core,dict(cmd='motor_diag_setup'))
+        diagnostic.update(link)
+        self.assertTrue(diagnostic.state()['confirmation_available'])
+
     def test_idle_update_does_not_wait_for_home_position(self):
         executor = ImmediateExecutor()
         diagnostic = MotorDiagnostics(executor, executor)

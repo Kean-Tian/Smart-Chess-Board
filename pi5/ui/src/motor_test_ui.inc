@@ -250,8 +250,9 @@ static void refresh_motor_test(void) {
     ui_json_text(&bridge,bridge.state,"$.motor_diagnostics.phase",phase,sizeof(phase));
     ui_json_text(&bridge,bridge.state,"$.motor_diagnostics.message",message,sizeof(message));
     bool ready=state_flag("$.motor_diagnostics.confirmation_available");
-    if(connected && !fault[0] && !state_flag("$.usb_busy") && !motor_held &&
-       (!state_flag("$.motor_diagnostics.owned") || (!state_flag("$.motor_diagnostics.authorized") && !strcmp(phase,"idle"))) &&
+    if(connected && !fault[0] && !motor_held &&
+       (!state_flag("$.motor_diagnostics.owned") || (!state_flag("$.motor_diagnostics.authorized") &&
+        (!strcmp(phase,"idle") || (!strcmp(phase,"error") && state_flag("$.motor_diagnostics.safe_acknowledged"))))) &&
        lv_tick_elaps(motor_setup_at)>500) {
         motor_setup_at=lv_tick_get(); command("{\"cmd\":\"motor_diag_setup\"}");
     }
@@ -265,6 +266,9 @@ static void refresh_motor_test(void) {
             state_flag("$.motor_diagnostics.home_valid") ? "Valid" : "Invalid",status,elapsed);
         label_value(motor_summary,summary);
     } else label_value(motor_summary,connected ? "Board connected":"Board disconnected");
+    char service_error[512];
+    ui_json_text(&bridge,bridge.state,"$.error",service_error,sizeof(service_error));
+    if(!ready && service_error[0]) snprintf(message,sizeof(message),"%s",service_error);
     label_value(motor_message,fault[0] ? fault : !strcmp(phase,"running") ? "Moving / diagnostic active" : ready ? "Ready" : message);
     for(unsigned i=0;i<hit_count;i++) {
         if(!strcmp(hits[i].id,"magnet-toggle")) {

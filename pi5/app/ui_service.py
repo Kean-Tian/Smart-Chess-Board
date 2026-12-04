@@ -508,7 +508,7 @@ class UiCore:
                 diagnostic.enter(self.link)
             diagnostic.set_magnet(request.get("on"))
         elif cmd == "motor_diag_setup":
-            if self.job: raise ValueError('Wait for board I/O')
+            # Read-only readiness shares the I/O queue; normal polling need not block entry.
             diagnostic.simple_session=True
             if not diagnostic.owned: diagnostic.enter(self.link)
             elif diagnostic.phase=='idle': diagnostic.authorize(True)

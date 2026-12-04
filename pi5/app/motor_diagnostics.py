@@ -112,7 +112,8 @@ class MotorDiagnostics:
     # 重新读状态，不启动电机。
     def refresh(self):
         """Repeat the existing safe read, without arming or changing calibration."""
-        if not self.owned or self.closing or self.phase != 'idle' or self.job or self.stop_job:
+        if (not self.owned or self.closing or self.job or self.stop_job
+                or not (self.phase=='idle' or (self.phase=='error' and self.safe_acknowledged))):
             raise ValueError('Finish safe status/STOP before reading motor configuration')
         self.phase = 'checking'
         if self.motion: self.motion.reload()
@@ -521,6 +522,7 @@ class MotorDiagnostics:
                     if 'A' in status:
                         if self.phase=='running': self.progress=status
                         return
+                    self.blocked_reason=''  # A successful safe reread resolves the prior diagnostic error.
                     self.status, self.phase, self.safe_acknowledged = status, 'idle', True
                     if self.simple_session: self.authorized=True
                     self.message = ('GPTimer diagnostics available: confirm safety per test. Calibrated operations require the measured profile/evidence; gameplay remains gated.'
