@@ -1,4 +1,5 @@
 """Private local key storage, excluded from Git."""
+# 保存和读取本机指导服务的 Key。
 import argparse
 import getpass
 import os
@@ -12,6 +13,7 @@ from openrouter_engine import OpenRouterError, validate_api_key
 KEY_FILE = Path(__file__).resolve().parents[1] / ".openrouter-key"
 
 
+# 读取并检查保存的 Key。
 def load_api_key():
     try:
         value = KEY_FILE.read_text(encoding="ascii").strip()
@@ -23,6 +25,7 @@ def load_api_key():
     return validate_api_key(value) if value else ""
 
 
+# 安全保存 Key，写完再替换旧文件。
 def save_api_key(value):
     key = validate_api_key(value)
     temporary = None
@@ -41,6 +44,7 @@ def save_api_key(value):
             temporary.unlink(missing_ok=True)
 
 
+# 读取参数，启动程序。
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Set the private API key used by touchscreen AI coaching")
     parser.add_argument("--set-api-key", action="store_true", help="Save or replace the local OpenRouter key")

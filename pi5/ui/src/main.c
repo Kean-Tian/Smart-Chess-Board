@@ -1,3 +1,4 @@
+// SDL 收输入，LVGL 画界面。
 /* Pi 5 display host: native LVGL rendering, persistent players and SDL input. */
 #include "scb_ui.h"
 #include <errno.h>
@@ -14,10 +15,12 @@ static uint32_t framebuffer[SCB_UI_WIDTH * SCB_UI_HEIGHT];
 static uint32_t draw_buffer[SCB_UI_WIDTH * SCB_UI_HEIGHT];
 static lv_display_t *display;
 static bool pixels_dirty;
+// 退出时关掉界面资源。
 static void cleanup(void) {
     scb_ui_shutdown();
 
 }
+// 给 LVGL 提供毫秒计时。
 static uint32_t tick_ms(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -35,6 +38,7 @@ static void flush_pixels(lv_display_t *d, const lv_area_t *area, uint8_t *pixels
 
 static bool pressed;
 static int pointer_x, pointer_y;
+// 告诉 LVGL 点在哪、有没有按下。
 static void read_pointer(lv_indev_t *input, lv_indev_data_t *data) {
     (void)input;
     data->point.x = pointer_x; data->point.y = pointer_y;
@@ -62,6 +66,7 @@ static void handle_pointer_event(lv_indev_t *input, const SDL_Event *event) {
     /* Deliver every transition, including down/up received in the same poll batch. */
     lv_indev_read(input);
 }
+// 循环收输入、更新状态和显示画面。
 static int run_window(bool fullscreen) {
     if(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) {
         fprintf(stderr, "SDL could not open a display: %s\nRun from the Pi desktop session.\n", SDL_GetError());
@@ -127,6 +132,7 @@ static int run_window(bool fullscreen) {
     return 0;
 }
 
+// 读取参数，启动程序。
 int main(int argc, char **argv) {
     const char *database = NULL;
     bool fullscreen = false;

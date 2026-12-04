@@ -4,6 +4,7 @@ Reuses UiCore's serial owner, ordinary I/O executor and priority STOP executor.
 Authorization opens prompts only; every physical request needs safety confirmation.
 """
 from diagnostic_home import DiagnosticHome
+# 处理 UI 的电机诊断和停止。
 from ui_hardware import stopped_status, values
 import math
 import threading
@@ -13,6 +14,7 @@ from calibrated_motion import apply_profile, reference, position, move_xy, squar
 
 
 class MotorDiagnostics:
+    # 准备初始状态。
     def __init__(self, io, stop_io, motion_io=None, calibration=None, motion=None):
         self.io, self.stop_io = io, stop_io
         self.motion_io, self.calibration = motion_io or io, calibration
@@ -43,6 +45,7 @@ class MotorDiagnostics:
         self.safe_acknowledged = False
         self.blocked_reason = ''
 
+    # 读取 MCU 状态，确认输出已停止。
     @staticmethod
     def inspect(link):
         safe = stopped_status(link)
@@ -65,6 +68,7 @@ class MotorDiagnostics:
                     else 'Estimated only; hardware verification pending', fault=safe['fault'],
                     magnet=safe['magnet'])
 
+    # 重新读状态，不启动电机。
     def refresh(self):
         """Repeat the existing safe read, without arming or changing calibration."""
         if not self.owned or self.closing or self.phase != 'idle' or self.job or self.stop_job:
@@ -84,6 +88,7 @@ class MotorDiagnostics:
             self.job=(self.epoch,self.io.submit(held_status))
         else: self.job = (self.epoch, self.io.submit(self.inspect, self.link))
 
+    # 先检查状态，再进入诊断。
     def enter(self, link):
         if self.owned:
             raise ValueError('Exit the current motor diagnostic session first')
@@ -98,12 +103,14 @@ class MotorDiagnostics:
         self.blocked_reason = ''
         self.job = (self.epoch, self.io.submit(self.inspect, link))
 
+    # 记录授权，执行时还要再检查。
     def authorize(self, enabled):
         if not self.owned or self.closing or self.phase != 'idle' or not isinstance(enabled, bool):
             raise ValueError('Read safe controller status before authorizing future diagnostics')
         self.authorized = enabled
         self.message = 'Authorization recorded. Confirm current, mode and clearance per test. Calibrated operations and gameplay retain their verification gates.'
 
+    # 检查参数和当前状态。
     @staticmethod
     def validate(steps, start, maximum, acceleration):
         if (not isinstance(steps,list) or len(steps)!=2 or
@@ -114,6 +121,7 @@ class MotorDiagnostics:
                 max(abs(v) for v in steps)/start+.1>=29):
             raise ValueError('Bounds: <=32768 pulses, 1..65535 SPS, acceleration 1..1000000, conservative duration <29 s')
 
+    # 查看脉冲进度，不代表实际到位。
     @staticmethod
     def pulse_status(link, max_sps=10000):
         result={}
@@ -129,6 +137,7 @@ class MotorDiagnostics:
             result[axis]=row
         return result
 
+    # 执行有限步数、有限时间的操作。
     def run(self, request):
         if (not self.owned or not self.authorized or self.phase!='idle' or self.job or self.run_future
                 or self.stop_job or self.closing or self.status.get('test')!='1'):
@@ -241,6 +250,7 @@ class MotorDiagnostics:
         self.run_kind='home';self.run_epoch=self.epoch;self.phase='running'
         self.run_future=self.motion_io.submit(self.home.run,self.link,self.cancel,maximum=maximum)
 
+    # 保存用户输入的实测位移。
     def save_measurement(self,request):
         if not self.calibration: raise ValueError('Calibration storage unavailable')
         if self.phase!='idle' or not self.owned or self.run_future: raise ValueError('Wait for safe completion before recording calibration')
@@ -250,6 +260,7 @@ class MotorDiagnostics:
         self.message=f"Saved {record['motor']} candidate {record['steps_per_mm']:.6g} STEP pulses/mm. Review forward/reverse backlash and independent axis direction; gameplay remains disabled."
         return record
 
+    # 按已验证的配置执行。
     def run_calibrated(self,request):
         self.home.invalidate()
         if (not self.motion or not self.owned or not self.authorized or self.phase!='idle' or self.job
@@ -333,6 +344,7 @@ class MotorDiagnostics:
                 link.request('STOP',timeout=.6);raise
         self.run_future=self.motion_io.submit(execute)
 
+    # 停止当前操作。
     def stop(self, link=None, *, exit_mode=False):
         if not self.owned:
             return
@@ -362,6 +374,7 @@ class MotorDiagnostics:
             return self.inspect(target) if self.simple_session and not self.closing else None
         self.stop_job = self.stop_io.submit(safe_stop)
 
+    # 做单棋子演示，不记入对局。
     def run_demo(self,request):
         self.home.invalidate()
         if (not self.motion or not self.owned or not self.authorized or self.phase!='idle' or self.job or self.run_future
@@ -380,6 +393,7 @@ class MotorDiagnostics:
             return dict(completed=True,operation='supervised_demo',response='Fresh arrival occupancy matched; STOP issued. No verification evidence or game record changed.')
         self.run_future=self.motion_io.submit(execute)
 
+    # 检查通过后，按计划搬运棋子。
     def run_transfer(self,fen,mask,move,confirmed):
         self.home.invalidate()
         if (not self.motion or not self.owned or not self.authorized or self.phase!='idle' or self.job or self.run_future
@@ -398,11 +412,13 @@ class MotorDiagnostics:
             return dict(completed=True,operation='transfer',response=f'Fresh occupancy {snapshot:016X} matched; no game record changed.')
         self.run_future=self.motion_io.submit(execute)
 
+    # 按钮还按着，就继续发送存活信号。
     def renew_hold(self):
         now=time.monotonic()
         if self.hold_until>now and self.phase=='running' and (self.current_action=='hold' or self.run_kind=='motor'):
             self.hold_until=now+.45
 
+    # 收取任务结果，更新当前状态。
     def update(self, link):
         if self.hold_until and time.monotonic()>=self.hold_until:
             self.stop(link)
@@ -477,6 +493,7 @@ class MotorDiagnostics:
                 self.home.invalidate()
                 self.phase, self.message = 'error', f'Safe shutdown unverified: {exc}. Check outputs physically.'
 
+    # 把当前状态交给界面。
     def state(self):
         return dict(magnet_active=self.magnet_active, magnet_busy=self.phase=='running' and self.run_kind in ('magnet','magnet_latch'), home_valid=self.home.reference is not None, homing_status=self.home.status, homing_duration=self.home.duration, owned=self.owned, closing=self.closing, phase=self.phase,
                     authorized=self.authorized, actuation_ready=False,
@@ -486,6 +503,7 @@ class MotorDiagnostics:
                     calibrated_motion=self.motion.state() if self.motion else {},holding=self.holding,
                     message=self.message, status=self.status, safe_acknowledged=self.safe_acknowledged)
 
+    # 停止任务，释放资源。
     def close(self, link):
         if not self.owned:
             return

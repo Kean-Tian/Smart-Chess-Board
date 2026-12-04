@@ -5,6 +5,7 @@ explicit operator attestation bound to this exact configuration fingerprint.
 Logical chess coordinates never pass through the serial rank adapter twice:
 only numeric mechanical coordinates are sent to MOTOR_COORD/MOTOR_REFERENCE.
 """
+# 用实测参数规划并执行受限移动。
 import argparse
 import copy
 import hashlib
@@ -23,17 +24,20 @@ POSITIONING_CHECKS=BASE_CHECKS+('reference_settling','interior_travel')
 EVIDENCE_CHECKS=tuple(dict.fromkeys(TRANSFER_CHECKS+POSITIONING_CHECKS))
 
 
+# 检查数字是否有效、有没有超范围。
 def number(value, positive=False):
     if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or (positive and value<=0):
         raise ValueError('Every mechanical parameter must be an explicit finite measured value')
     return value
 
 
+# 检查是不是两个有效数字。
 def pair(value,positive=False):
     if not isinstance(value,list) or len(value)!=2: raise ValueError('Expected two measured coordinates/scales')
     return [number(v,positive) for v in value]
 
 
+# 检查电机比例、方向、范围和时间。
 def validate_profile(data):
     if not isinstance(data,dict): raise ValueError('A measured motion profile is required')
     p=copy.deepcopy(data)
@@ -88,10 +92,12 @@ def validate_profile(data):
     return p
 
 
+# 给配置做个标记，改动后旧验证失效。
 def fingerprint(profile):
     return hashlib.sha256(json.dumps(profile,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
 
 
+# 列出定位还需要哪些条件。
 def positioning_requirements(p):
     """Allow offline provisional storage, never bypass runtime clearance/timing."""
     if not p or not (p.get('positioning_only') or p.get('positioning_limits_mm') is not None): return []
@@ -107,6 +113,7 @@ def positioning_requirements(p):
     return missing
 
 
+# 检查位置是否在已验证范围里。
 def positioning_inside(p,point,margin):
     if not p.get('positioning_only') and p.get('positioning_limits_mm') is None: return inside(p,point,margin)
     if any(p.get(key) is None for key in ('positioning_error_mm','stopping_clearance_mm')): return False
@@ -116,12 +123,14 @@ def positioning_inside(p,point,margin):
     return bounds is not None and all(bounds[i][0]+margin<=point[i]<=bounds[i][1]-margin for i in range(2))
 
 
+# 把可用范围换成固件需要的格式。
 def firmware_positioning_limits(p):
     if not p.get('positioning_only') and p.get('positioning_limits_mm') is None: return p['limits_mm']
     margin=p['positioning_error_mm']+p['stopping_clearance_mm']
     return [[row[0]+margin,row[1]-margin] for row in p['positioning_limits_mm']]
 
 
+# 找出还没验证的项目。
 def missing_checks(document,transfer=False):
     p=document.get('parameters') if isinstance(document,dict) else None
     if p is None: return list(TRANSFER_CHECKS if transfer else BASE_CHECKS)
@@ -136,16 +145,19 @@ def missing_checks(document,transfer=False):
     return missing+positioning_requirements(p)+(['provisional_profile'] if document.get('provisional') else [])
 
 
+# 检查坐标有没有越界。
 def inside(p,point,margin=0):
     return all(math.isfinite(point[i]) and p['limits_mm'][i][0]+margin<=point[i]<=p['limits_mm'][i][1]-margin for i in range(2))
 
 
+# 把棋盘格换成机械 X、Y 坐标。
 def square_xy(p,name):
     i=square(name);file=i%8;rank=i//8
     return tuple(p['a1_xy_mm'][j]+p['board_axes'][0][j]*file*p['square_spacing_mm'][0]
                  +p['board_axes'][1][j]*rank*p['square_spacing_mm'][1] for j in range(2))
 
 
+# 把毫米换成步数，检查是否超范围。
 def pulse_target(p,point,reference):
     # Match C llround: ties away from zero, not Python banker's rounding.
     def rounded(v):
@@ -154,6 +166,7 @@ def pulse_target(p,point,reference):
     return tuple(rounded(p['scales'][i]*sum(p['map'][i][j]*(point[j]-reference[j]) for j in range(2))) for i in range(2))
 
 
+# 检查这段路有没有碰到禁入区。
 def _hits(a,b,rect):
     """Closed segment/closed AABB test; touching an inflated obstacle is blocked."""
     lo,hi=0.,1.
@@ -168,6 +181,7 @@ def _hits(a,b,rect):
     return True
 
 
+# 绕开棋子和禁入区，寻找可走路径。
 def route(p,start,end,rectangles,margin):
     """Visibility graph over conservative rectangular obstacle envelopes."""
     if not positioning_inside(p,start,margin) or not positioning_inside(p,end,margin): raise ValueError('Route endpoint outside verified travel envelope')
@@ -194,6 +208,7 @@ def route(p,start,end,rectangles,margin):
     raise ValueError('No collision-free verified route; execute the computer move manually')
 
 
+# 估算这一段最多需要多久。
 def segment_budget(p,a,b):
     delta=[b[j]-a[j] for j in range(2)];distance=math.hypot(*delta)
     # Worst endpoint rounding plus the coordinated DDA envelope; never rely on
@@ -209,6 +224,7 @@ def segment_budget(p,a,b):
     return (pulses/start+.1+pulses*.000002)*1000000
 
 
+# 检查棋子大小、间距和搬运计时。
 def transfer_settings(p):
     if p.get('positioning_only'): raise ValueError('Positioning-only profile forbids magnet/transfer operations')
     settings=p.get('transfer')
@@ -236,6 +252,7 @@ def transfer_settings(p):
     return settings
 
 
+# 规划接近和搬运路径，算出预期占用。
 def transfer_plan(document,fen,move,mask,current_xy):
     p=validate_profile(document['parameters'])
     missing=missing_checks(document,True)
@@ -279,6 +296,7 @@ def transfer_plan(document,fen,move,mask,current_xy):
     return dict(approach=approach,carry=carry,budget=budget,expected=expected_occupancy(fen,move),fingerprint=fingerprint(p))
 
 
+# 把已确认配置发给 MCU，再核对。
 def apply_profile(link,document,confirmed,cancelled=None,*,supervised_demo=False):
     if confirmed is not True: raise ValueError('Explicit calibration application confirmation required')
     p=validate_profile(document['parameters']);missing=missing_checks(document)
@@ -310,12 +328,14 @@ def apply_profile(link,document,confirmed,cancelled=None,*,supervised_demo=False
         link.request('STOP',timeout=.6);raise
 
 
+# 读取估计位置，不是实测位置。
 def position(link):
     frame=link.request('MOTOR_POSITION',timeout=.6);row=values(frame)
     if frame.kind!='STATUS' or row.get('estimated')!='1': raise ValueError('Manual mechanical reference required')
     return pair([float(row['x_mm']),float(row['y_mm'])])
 
 
+# 在用户确认的格子建立位置参考。
 def reference(link,p,name,confirmed,cancelled=None):
     if confirmed is not True: raise ValueError('Manually align carriage and confirm the known square before enabling')
     if positioning_requirements(p): raise ValueError('Positioning measurements missing: '+', '.join(positioning_requirements(p)))
@@ -338,6 +358,7 @@ def reference(link,p,name,confirmed,cancelled=None):
         link.request('STOP',timeout=.6);raise
 
 
+# 检查边界后移动，并等待完成。
 def move_xy(link,p,target,cancelled,deadline=None):
     if positioning_requirements(p): raise ValueError('Positioning measurements missing: '+', '.join(positioning_requirements(p)))
     if p.get('positioning_only') and values(link.request('STATUS',timeout=.6)).get('magnet')!='0':
@@ -356,6 +377,7 @@ def move_xy(link,p,target,cancelled,deadline=None):
     return position(link)
 
 
+# 接近、吸取、搬运、释放，再核对棋盘。
 def execute_transfer(link,document,fen,move,mask,cancelled,*,reference_square=None,reference_confirmed=False,stage=lambda name: None):
     """No game mutation here. Caller accepts only our correlated fresh snapshot."""
     p=validate_profile(document['parameters'])
@@ -408,6 +430,7 @@ def execute_transfer(link,document,fen,move,mask,cancelled,*,reference_square=No
         if time.monotonic()>=deadline: raise TimeoutError('Whole transfer/cleanup exceeded 30 seconds')
 
 
+# 检查单棋子演示还缺什么条件。
 def demo_requirements(document):
     p=document.get('parameters',{}) if isinstance(document,dict) else {}
     missing=missing_checks(document)
@@ -424,6 +447,7 @@ def demo_requirements(document):
     return missing
 
 
+# 做受限制的单棋子演示，保留 STOP。
 def execute_supervised_demo(link,document,move,cancelled):
     """One first-trial move, empty board except its piece; never a game transaction."""
     p=validate_profile(document['parameters'])
@@ -469,6 +493,7 @@ def execute_supervised_demo(link,document,move,cancelled):
         link.request('STOP',timeout=.6)
 
 
+# 生成待填实测值的配置模板。
 def template():
     return dict(kinematics='cartesian',scales=[None,None],map=[[None,None],[None,None]],microsteps=16,
         square_spacing_mm=[None,None],a1_xy_mm=[None,None],board_axes=[[None,None],[None,None]],
@@ -481,10 +506,12 @@ def template():
 
 class CalibratedMotion:
     """State-loop-owned cache. Reading state never sends a hardware command."""
+    # 准备初始状态。
     def __init__(self,store):
         self.store=store;self.document=None;self.error='';self.applied=None
         self.link=None;self.capabilities={};self.capability_link=None;self.estimated_xy=None;self.manual_origin=None
         self.reload()
+    # 重新读取配置，保留错误提示。
     def reload(self):
         try:
             document=self.store.profile()
@@ -493,15 +520,19 @@ class CalibratedMotion:
         except (OSError,ValueError,KeyError,TypeError) as exc:
             self.document=None;self.error=str(exc);self.invalidate()
         return self.document
+    # 清掉旧参考和已应用配置。
     def invalidate(self):
         self.applied=None;self.estimated_xy=None;self.manual_origin=None
+    # 连接或原点变了，就撤销旧估计。
     def observe(self,link,status=None):
         if link is not self.link:
             self.link=link;self.invalidate();self.capabilities={};self.capability_link=None
         if status is not None and status.get('origin')!='1': self.estimated_xy=None
+    # 记住这块控制板支持的功能。
     def accept_caps(self,link,caps):
         if link is self.link:
             self.capabilities=caps;self.capability_link=link
+    # 汇总条件，判断哪些操作能执行。
     def readiness(self,runtime,link,*,fault='',diagnostic_owned=False):
         document=self.document or {}
         base=missing_checks(document);checks=missing_checks(document,True)
@@ -521,6 +552,7 @@ class CalibratedMotion:
                     missing_verification=checks,reason=('Ready for validated path planning; occupancy and whole-transfer budget still required.' if available and referenced else
                         'Not ready: '+(self.error or geometry_error or ('hardware evidence missing: '+', '.join(checks) if checks else
                         'runtime opt-in / firmware capability / exclusive ownership / fault / mechanical reference required.'))))
+    # 把当前状态交给界面。
     def state(self):
         transfer_verified=False
         p=self.document['parameters'] if self.document else {}

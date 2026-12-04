@@ -1,4 +1,5 @@
 #!/bin/sh
+# 先编译，再启动 UI 和后台。
 set -eu
 task_ui=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 task_binary="$task_ui/build/native/scb_touch_ui"

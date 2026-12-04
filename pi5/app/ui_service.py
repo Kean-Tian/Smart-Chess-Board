@@ -3,6 +3,7 @@
 Manual execution is the default. Automatic execution requires explicit runtime
 opt-in and a user request. All rules/database mutations stay on the state loop.
 """
+# 连接 UI、棋局和 MCU。
 from __future__ import annotations
 from game_leds import frame as game_led_frame, send_frame as send_game_led_frame
 import argparse
@@ -23,7 +24,8 @@ from game_store import GameStore
 from scb_link import ScbLink, DeviceError
 from board_coordinates import BoardCoordinateLink
 from ui_game import GameSession
-from ui_hardware import execute_motion, reset_fault, stopped_status, fresh_snapshot
+# MCU 状态解析共用一份代码。
+from ui_hardware import execute_motion, reset_fault, stopped_status, fresh_snapshot, values as fields
 from led_diagnostics import LedDiagnostics
 from motor_diagnostics import MotorDiagnostics
 from motor_calibration import MotorCalibration
@@ -41,6 +43,7 @@ def socket_path():
     return base / "scb-ui.sock"
 
 
+# 列出串口，不自动连接。
 def ports():
     try:
         from serial.tools import list_ports
@@ -50,12 +53,11 @@ def ports():
         return []
 
 
-def fields(frame):
-    return dict(token.split("=", 1) for token in frame.payload.split() if "=" in token)
 
 
 
 class UiCore:
+    # 准备初始状态。
     def __init__(self, store, *, link_factory=None, session=None, now=time.monotonic, automatic_motion=None, preset_store=None):
         self.store, self.now = store, now
         self.presets = preset_store if preset_store is not None else UserPositionPresets(store.path.parent / "position_presets.json")
@@ -106,6 +108,7 @@ class UiCore:
         self.diagnostic_error = ""
         self.board_barrier = 0.0
 
+    # 检查现在是否允许自动移动。
     def automatic_movement_readiness(self):
         """Closed by default: require profile-bound physical evidence, firmware
         capability and explicit runtime opt-in. Request booleans cannot supply
@@ -114,11 +117,13 @@ class UiCore:
         return self.calibrated_motion.readiness(self.automatic_motion,self.link,fault=self.fault,
                                                 diagnostic_owned=self.motor_diagnostics.owned or self.led_diagnostics.owned)
 
+    # 更新界面上的运动阶段。
     def stage(self, name):
         self.movement_stage=name
         self.movement_elapsed=max(0,time.monotonic()-self.movement_started)
         print(f'{time.time():.3f} move={self.movement_move} elapsed={self.movement_elapsed:.3f}s {name}',flush=True)
 
+    # 取消运动任务，并请求停止。
     def stop_motion(self):
         # STOP uses the short-request worker, so a long MOVE wait cannot delay it.
         if self.motion_job or self.session.motion_active or self.game_hold_until:
@@ -130,6 +135,7 @@ class UiCore:
                 link = self.link
                 self.stop_job = self.stop_io.submit(lambda: link.request("STOP", timeout=0.6))
 
+    # 记住故障，暂停并阻止继续。
     def latch_fault(self, reason):
         self.fault = str(reason)
         self.calibrated_motion.invalidate()
@@ -142,6 +148,7 @@ class UiCore:
         if self.session.active:
             self.session.pause(f"Board fault: {reason}. Resolve it, reset fault, then Resume.")
 
+    # 把灯光命令交给线程发送。
     def feedback_update(self):
         if self.led_job and self.led_job.done():
             job, context = self.led_job, self.led_context
@@ -181,6 +188,7 @@ class UiCore:
             previous=self.led_sent
             self.led_job = self.led_io.submit(send_game_led_frame,link,desired,previous)
 
+    # 符合摆棋条件时，才更新提示灯。
     def refresh_setup_feedback(self):
         s = self.session
         idle = (self.board_status.get("fault") == "NONE" and
@@ -257,6 +265,7 @@ class UiCore:
             return None
         self.session.tick_clock_only()
         self.notice = ""
+        # 在线程里连接，界面不用等 PING。
         if cmd == "connect":
             if self.link or (self.job and self.job_kind == "connect"):
                 return None
@@ -282,6 +291,7 @@ class UiCore:
             self.scan_round_trip_ms = None
             if old:
                 self.submit("disconnect", old.close)
+        # 先准备棋局，开局还要检查棋盘。
         elif cmd == "prepare":
             if self.motion_job:
                 raise ValueError("Wait for motion to stop before preparing another game")
@@ -295,6 +305,7 @@ class UiCore:
             self.movement_stage=''
             self.auto_confirmed=False
             self.setup_page = False  # Native page entry opts in after successful preparation.
+        # 请求新扫描和计时数据。
         elif cmd == "scan":
             if not self.link:
                 raise ValueError("Connect the board before scanning")
@@ -342,6 +353,7 @@ class UiCore:
                 self.latch_fault("Operator STOP")
         elif cmd == "coaching":
             self.session.set_coaching(request.get("side"), request.get("enabled"))
+        # 一起检查用户确认和实际占用。
         elif cmd == "check":
             if not self.link:
                 raise ValueError("Connect the board in game setup first")
@@ -353,16 +365,19 @@ class UiCore:
             self.check_after = self.session.board_generation
             self.session.message = "Checking a fresh full-board occupancy frame..."
             self.submit("poll", self.poll_board)
+        # 后台检查通过，才能开始。
         elif cmd == "start":
             if self.session.active:
                 return None
             if self.fault:
                 raise ValueError("Resolve the board fault and use Reset fault before starting")
             self.session.start(request.get("verified"))
+        # 先停运动，再暂停并保存时间。
         elif cmd == "pause":
             if self.session.motion_active or self.game_hold_until or self.motion_job:
                 self.latch_fault("Motion interrupted by Pause")
             self.session.pause()
+        # 故障解除、棋盘匹配后才恢复。
         elif cmd == "resume":
             if self.session.active and not self.session.paused:
                 return None
@@ -384,6 +399,7 @@ class UiCore:
                 raise ValueError("Reconnect and wait for motion to stop before resetting faults")
             link = self.link
             self.submit("reset_fault", lambda: reset_fault(link))
+        # 执行前，先检查位置参考和安全条件。
         elif cmd == "execute_computer":
             if not self.session.automated_movement:
                 raise ValueError("Automated Movement is OFF; follow the manual move instructions")
@@ -446,6 +462,7 @@ class UiCore:
             if not self.session.computer_move or move != self.session.computer_move:
                 raise ValueError("The requested computer move has changed")
             self.session.commit(move, explicit=True)
+        # 确认后还要检查棋规、占用和保存。
         elif cmd == "commit":
             move = request.get("move", "")
             if not isinstance(move, str) or not re.fullmatch(r"[a-h][1-8][a-h][1-8][qrbn]?", move):
@@ -459,6 +476,7 @@ class UiCore:
             raise ValueError("Unknown UI command")
         return None
 
+    # 处理电机请求，保留安全检查。
     def handle_motor_diagnostic(self, request):
         self.notice = ""
         cmd = request.get("cmd")
@@ -521,6 +539,7 @@ class UiCore:
             raise ValueError("Actuation unavailable: hardware calibration and paths remain unverified")
         return None
 
+    # 处理测灯请求，避免抢游戏的灯。
     def handle_led_diagnostic(self, request):
         """Diagnostic namespace: no GameSession mutator, clock tick or store write."""
         cmd = request.get("cmd")
@@ -822,6 +841,7 @@ class UiCore:
                       "diagnostic_error": self.diagnostic_error})
         return state
 
+    # 读取电机和脉冲进度。
     def movement_status(self, readiness):
         s=self.session
         if self.movement_stage and (self.motion_job or not s.computer_move or self.movement_move==s.computer_move):
@@ -835,6 +855,7 @@ class UiCore:
             return prefix+'Align at a known square. Open Computer move to confirm reference.'
         return prefix+readiness['reason']
 
+    # 断连后清理连接，保留未解决故障。
     def controller_lost(self):
         self.setup_page = False
         self.refresh_setup_feedback()
@@ -846,6 +867,7 @@ class UiCore:
             self.session.tick_clock_only()
             self.session.pause("UI disconnected. Reconnect and resume when ready.")
 
+    # 停止任务，释放资源。
     def close(self):
         self.motor_diagnostics.close(self.link)
         self.stop_motion()
@@ -915,6 +937,7 @@ class Server:
         self.running = True
         self.last_state = -10.0
 
+    # 把 JSON 回复排队发给界面。
     def send(self, message):
         if not self.client:
             return
@@ -922,6 +945,7 @@ class Server:
         if len(self.outgoing) > 131072:
             self.drop()
 
+    # 关闭断开的界面连接。
     def drop(self):
         if self.client:
             self.selector.unregister(self.client)
@@ -989,10 +1013,12 @@ class Server:
                 except (ConnectionError, OSError):
                     self.drop()
 
+    # 读取不受系统校时影响的时钟。
     @staticmethod
     def now():
         return time.monotonic()
 
+    # 停止任务，释放资源。
     def close(self):
         self.drop()
         self.core.close()
@@ -1003,6 +1029,7 @@ class Server:
         self.lock.close()
 
 
+# 读取参数，启动程序。
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket", type=Path, default=socket_path())

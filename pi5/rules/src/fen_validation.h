@@ -1,3 +1,4 @@
+// 先检查 FEN，再交给棋规库。
 /* Guard libchess's permissive/asserting FEN loader before it sees user input.
  * Chess attacks use the bundled libchess move-generation primitives. */
 #pragma once
@@ -7,6 +8,7 @@
 #include <stdexcept>
 #include <algorithm>
 
+// 检查 FEN 格式和局面字段。
 inline std::string checked_fen(const char *input) {
     auto fail = [](const char *why) { throw std::invalid_argument(why); };
     if (!input) fail("FEN syntax: expected six fields");

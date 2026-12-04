@@ -1,3 +1,4 @@
+# 编译 Python 后台使用的棋规库。
 cmake_minimum_required(VERSION 3.16)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(SCB_Pi5 LANGUAGES C CXX)

@@ -1,15 +1,19 @@
+// UI 发测灯请求，MCU 控制灯。
 /* Diagnostic pages share the native shell, buttons, bridge and board orientation.
  * Pixels are acknowledged commands, never measurements of physical illumination. */
 static void label_value(lv_obj_t *label, const char *value);
+// 检查是不是灯光页面。
 static bool is_led_page(UiScreen screen) {
     return screen == UI_LED_AUTO || screen == UI_LED_MANUAL || screen == UI_LED_CURRENT;
 }
+// 清掉旧控件指针。
 static void led_widgets_reset(void) {
     memset(led_tiles, 0, sizeof(led_tiles));
     memset(led_controls, 0, sizeof(led_controls));
     memset(led_entry, 0, sizeof(led_entry));
     led_summary = led_message = NULL;
 }
+// 显示传感器、灯光和电机入口。
 static void board_test_menu(void) {
     shell("Board Test", "Connect the board through Sensor Test before using LEDs.");
     led_widgets_reset();
@@ -18,6 +22,7 @@ static void board_test_menu(void) {
     button(root(), "Motor & Magnet Test", 32, 580, 656, 104, false, "motor-test", A_MOTOR_OPEN, 0, "motor-test");
     text(root(), "Sensor Test keeps its existing mapping and live occupancy view.\n\nLED diagnostics require an idle board and no active or paused game.", 32, 740, 656, 28, MUTED);
 }
+// 显示三个灯光测试入口。
 static void led_test_menu(void) {
     shell("LED Test", "Diagnostic commands use the existing board connection.");
     led_widgets_reset();
@@ -39,6 +44,7 @@ static void led_board(int y, bool interactive) {
         lv_obj_set_style_text_font(led_tiles[index], font(20), 0);
     }
 }
+// 显示当前灯光测试控件。
 static void led_test_page(void) {
     const char *title = current == UI_LED_AUTO ? "Automatic RGB Test" : current == UI_LED_MANUAL ? "Manual LED Test" : "Current Limit Test";
     shell(title, "Commanded LED states; physical verification is required.");
@@ -75,6 +81,7 @@ static void led_test_page(void) {
     lv_obj_set_height(led_message, current == UI_LED_CURRENT ? 180 : 110);
     lv_label_set_long_mode(led_message, LV_LABEL_LONG_DOT);
 }
+// 显示后台确认的灯光状态。
 static void refresh_led_page(void) {
     bool connected = service_online() && state_flag("$.board_connected");
     bool blocked = !connected || state_flag("$.active") || state_flag("$.paused") || state_flag("$.led_diagnostics.owned");

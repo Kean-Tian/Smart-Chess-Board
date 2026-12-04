@@ -1,4 +1,5 @@
 #!/bin/sh
+# 安装界面依赖，再编译程序。
 set -eu
 task_ui=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 if [ "$(uname -s)" != Linux ]; then

@@ -1,3 +1,4 @@
+// 用 SQLite 管理真实玩家。
 /* SQLite persistence for the native Pi UI. This module creates no sample data. */
 #include "player_store.h"
 #include "storage_schema.h"
@@ -9,10 +10,12 @@
 #include <stdlib.h>
 #include <sys/stat.h>
 
+// 记下错误，返回失败。
 static bool fail(PlayerStore *s, const char *message) {
     snprintf(s->error, sizeof(s->error), "%s", message);
     return false;
 }
+// 把数据库错误换成可读提示。
 static bool db_error(PlayerStore *s) {
     int code = sqlite3_errcode(s->db);
     if(code == SQLITE_BUSY || code == SQLITE_LOCKED)
@@ -24,9 +27,11 @@ static bool db_error(PlayerStore *s) {
     }
     return fail(s, sqlite3_errmsg(s->db));
 }
+// 先确认数据库已经打开。
 static bool ready(PlayerStore *s) {
     return s->db != NULL || fail(s, "Player database is unavailable.");
 }
+// 执行固定 SQL，处理错误。
 static bool exec_sql(PlayerStore *s, const char *sql) {
     return sqlite3_exec(s->db, sql, NULL, NULL, NULL) == SQLITE_OK || db_error(s);
 }
@@ -43,6 +48,7 @@ static bool finish_write(PlayerStore *s, sqlite3_stmt *stmt, bool require_row) {
     sqlite3_finalize(stmt);
     return ok;
 }
+// 创建数据库需要的目录。
 static bool make_parent(PlayerStore *s) {
     char parent[sizeof(s->path)];
     snprintf(parent, sizeof(parent), "%s", s->path);
@@ -99,6 +105,7 @@ error:
     player_store_close(s);
     return false;
 }
+// 关闭玩家数据库。
 void player_store_close(PlayerStore *s) {
     if(s->db) sqlite3_close(s->db);
     s->db = NULL;

@@ -1,8 +1,9 @@
 """Noninteractive UI adapter for the existing OpenRouter coaching transport."""
+# 用当前局面的快照请求指导。
 import os
 
 from api_key_store import load_api_key
-from openrouter_engine import OpenRouter, OpenRouterError, ask_coaching_hint
+from openrouter_engine import OpenRouterError, ask_coaching_hint, coaching_model
 
 
 def request_ui_coaching(fen, legal):
@@ -10,6 +11,5 @@ def request_ui_coaching(fen, legal):
     key = os.environ.get("OPENROUTER_API_KEY", "").strip() or load_api_key()
     if not key:
         raise OpenRouterError("No AI coaching key is saved on this Pi. Set it up, then retry.", retryable=False)
-    provider = OpenRouter(key, timeout=8, attempts=1, report=lambda *_: None)
     # 向工作线程传局面和合法走法的快照，不共享可变的棋规对象。
-    return ask_coaching_hint(fen, legal, provider.api_key, provider.model, provider.timeout)
+    return ask_coaching_hint(fen, legal, key, coaching_model(), timeout=8)

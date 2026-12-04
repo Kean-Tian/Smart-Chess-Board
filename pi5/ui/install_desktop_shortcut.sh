@@ -1,4 +1,5 @@
 #!/bin/sh
+# 创建指向当前程序的桌面图标。
 set -eu
 
 task_ui=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

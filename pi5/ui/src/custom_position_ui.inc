@@ -1,7 +1,9 @@
+// 编辑布局，红框只比较有没有棋子。
 /* Product custom-position pages; chess validity and gameplay stay in the service.
  * Local edits are drafts. Validation replies carry a revision to discard old work. */
 static const char *standard_position = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 static const char *piece_symbols = "KQRBNPkqrbnp.";
+// 从 FEN 载入布局。
 static void position_load(const char *fen) {
     memset(position.cells, '.', sizeof(position.cells));
     unsigned index=0;
@@ -14,10 +16,12 @@ static void position_load(const char *fen) {
         position.side=side[0];
     snprintf(position.fen,sizeof(position.fen),"%s",fen);
 }
+// 重置草稿和确认状态。
 static void position_reset(void) {
     memset(&position,0,sizeof(position));
     position_load("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1");
 }
+// 把编辑后的布局拼成 FEN。
 static void position_build(void) {
     char board[80]; int n=0;
     for(int row=0;row<8;++row) {
@@ -33,6 +37,7 @@ static void position_build(void) {
     board[n]=0;
     snprintf(position.fen,sizeof(position.fen),"%s %c %s %s %s %s",board,position.side,position.rights,position.ep,position.half,position.full);
 }
+// 布局改了，旧验证就作废。
 static void position_dirty(void) {
     ++position.revision;
     position.valid=false;
@@ -42,6 +47,7 @@ static void position_dirty(void) {
     snprintf(position.message,sizeof(position.message),"Position changed. Validate before continuing.");
     if(service_online()) command("{\"cmd\":\"position_edit\"}");
 }
+// 把草稿和版本号交给后台检查。
 static void position_validate(bool proceed) {
     char quoted[450];
     position.continue_after_validate=proceed;
@@ -51,6 +57,7 @@ static void position_validate(bool proceed) {
     else snprintf(position.message,sizeof(position.message),"Game service unavailable. Validation requires the native backend.");
     if(status_label) label_value(status_label,position.message);
 }
+// 只接受当前草稿的验证结果。
 static void position_reply(void) {
     char requested[201],fen[201],status[256];
     ui_json_text(&bridge,bridge.position,"$.requested_fen",requested,sizeof(requested));
@@ -73,6 +80,7 @@ static void position_reply(void) {
     if(current==UI_FEN_IMPORT && position.valid) scb_ui_show(UI_CUSTOM_EDITOR);
     else if(current==UI_FEN_IMPORT) label_value(form_error,position.message);
 }
+// 缺棋子或多棋子的格子画红框。
 static void occupancy_borders(lv_obj_t **tiles, uint64_t expected, char *status, size_t size) {
     char payload[20];
     bool known = service_online() && state_flag("$.board_connected") && state_flag("$.board_known") &&
@@ -94,12 +102,14 @@ static void occupancy_borders(lv_obj_t **tiles, uint64_t expected, char *status,
     else if(differences) snprintf(status,size,"Red border = occupancy mismatch (%d squares).",differences);
     else snprintf(status,size,"Sensor occupancy matches the target.");
 }
+// 刷新占用差异，未知不当作空盘。
 static void custom_sensor_refresh(char *status, size_t size) {
     uint64_t expected=0;
     for(int square=0;square<64;++square)
         if(position.cells[(7-square/8)*8+square%8]!='.') expected|=UINT64_C(1)<<square;
     occupancy_borders(custom_tiles,expected,status,size);
 }
+// 显示选棋子和点格摆放页面。
 static void custom_editor(void) {
     shell("Custom Position", "Choose a piece, then tap a square to place or erase.");
     /* 可主动请求同一后台串口的新扫描，不创建第二个串口连接。 */
@@ -130,6 +140,7 @@ static void custom_editor(void) {
     status_label=text(root(),position.message[0] ? position.message : "White/Black pieces shown above. Physical pieces are verified next.",32,1236,656,20,MUTED);
     lv_obj_set_height(status_label,40); lv_label_set_long_mode(status_label,LV_LABEL_LONG_DOT);
 }
+// 创建局面输入框。
 static lv_obj_t *position_input(const char *value,int x,int y,int w,int max) {
     lv_obj_t *input=lv_textarea_create(root());
     lv_obj_set_pos(input,x,y); lv_obj_set_size(input,w,84);
@@ -138,6 +149,7 @@ static lv_obj_t *position_input(const char *value,int x,int y,int w,int max) {
     lv_textarea_set_text(input,value);
     return input;
 }
+// 把屏幕键盘接到输入框。
 static void position_keyboard(lv_obj_t *input) {
     position.keyboard=lv_keyboard_create(root());
     lv_obj_set_align(position.keyboard,LV_ALIGN_TOP_LEFT);
@@ -146,6 +158,7 @@ static void position_keyboard(lv_obj_t *input) {
     lv_keyboard_set_textarea(position.keyboard,input);
     name_input=input;
 }
+// 输入 FEN，验证后才能用。
 static void fen_import(void) {
     shell("Import FEN", "Enter all six fields. Import validates before replacing the draft.");
     name_input=position_input(position.fen,32,296,656,200);
@@ -155,6 +168,7 @@ static void fen_import(void) {
     position_keyboard(name_input);
     button(root(),"Import and validate",32,1140,656,88,true,"fen-apply",A_FEN_APPLY,0,NULL);
 }
+// 列出目标布局需要的棋子。
 static void required_pieces(void) {
     shell("Required Pieces", "Confirm actual piece types/colors; sensors detect occupancy only.");
     char fen[201],cells[64]; memset(cells,'.',sizeof(cells));
@@ -186,6 +200,7 @@ static void required_pieces(void) {
     disable(button(root(),"Previous",32,1136,320,80,false,"pieces-prev",A_CUSTOM_PAGE,-8,NULL),position.required_offset==0);
     disable(button(root(),"Next",368,1136,320,80,false,"pieces-next",A_CUSTOM_PAGE,8,NULL),position.required_offset==56);
 }
+// 处理摆棋、导入和验证操作。
 static void position_action(Hit hit) {
     switch(hit.action) {
         case A_POSITION_KIND:

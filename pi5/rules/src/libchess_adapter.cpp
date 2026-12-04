@@ -1,3 +1,4 @@
+// 把 libchess 接成 Python 可调用的接口。
 #include "scb/libchess_adapter.h"
 
 #include <libchess/position.hpp>
@@ -15,6 +16,7 @@ struct ScbRulesGame {
 namespace {
 
 // 把 C++ 字符串交给 C 使用，空间不够时就直接返回失败。
+// 检查空间后复制文本。
 size_t copy_text(const std::string &text, char *output, size_t capacity) {
     if (output == nullptr || capacity == 0 || text.size() + 1 > capacity) {
         if (output != nullptr && capacity > 0) output[0] = '\0';
@@ -29,6 +31,7 @@ size_t copy_text(const std::string &text, char *output, size_t capacity) {
 // 从这里开始都是给 C 文件调用的接口。
 extern "C" {
 
+// 创建标准开局。
 ScbRulesGame *scb_rules_create(void) {
     try {
         return new ScbRulesGame;
@@ -38,6 +41,7 @@ ScbRulesGame *scb_rules_create(void) {
     }
 }
 
+// 检查 FEN，再创建棋局。
 ScbRulesGame *scb_rules_create_fen(const char *fen, char *error, size_t capacity) {
     if(error && capacity) error[0]='\0';
     try {
@@ -53,11 +57,13 @@ ScbRulesGame *scb_rules_create_fen(const char *fen, char *error, size_t capacity
     return nullptr;
 }
 
+// 释放原生棋局。
 void scb_rules_destroy(ScbRulesGame *game) {
     delete game;
 }
 
 /* Parse a legal UCI move and apply it to the native logical position. */
+// 合法才走，非法就返回失败。
 bool scb_rules_play_move(ScbRulesGame *game, const char *uci) {
     if (game == nullptr || uci == nullptr) return false;
     try {
@@ -70,28 +76,34 @@ bool scb_rules_play_move(ScbRulesGame *game, const char *uci) {
     }
 }
 
+// 检查当前一方是否被将军。
 bool scb_rules_is_in_check(const ScbRulesGame *game) {
     return game != nullptr && game->position.in_check();
 }
 
+// 检查是否已经被将死。
 bool scb_rules_is_checkmate(const ScbRulesGame *game) {
     return game != nullptr && game->position.is_checkmate();
 }
 
+// 检查是否无棋可走但没被将军。
 bool scb_rules_is_stalemate(const ScbRulesGame *game) {
     return game != nullptr && game->position.is_stalemate();
 }
 
+// 读取和棋判定。
 bool scb_rules_is_draw(const ScbRulesGame *game) {
     return game != nullptr && game->position.is_draw();
 }
 
+// 导出当前 FEN。
 size_t scb_rules_fen(const ScbRulesGame *game, char *output, size_t capacity) {
     if (game == nullptr) return 0;
     return copy_text(game->position.get_fen(), output, capacity);
 }
 
 /* Export libchess legal moves as UCI text, normalizing castling notation. */
+// 导出合法 UCI 走法。
 size_t scb_rules_legal_moves(const ScbRulesGame *game, char *output, size_t capacity) {
     if (game == nullptr) return 0;
 

@@ -1,3 +1,4 @@
+// UI 和 Python 后台通过 socket 通信。
 /* Nonblocking local IPC. JSON is decoded by the existing SQLite JSON extension. */
 #include "ui_bridge.h"
 #include <sqlite3.h>
@@ -12,6 +13,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+// 断开 socket，清空收发缓存。
 static void disconnect(UiBridge *b) {
     if(b->fd >= 0) close(b->fd);
     b->fd = -1;
@@ -27,6 +29,7 @@ static bool extract(UiBridge *b, const char *document, const char *path) {
     sqlite3_bind_text(b->extract, 2, path, -1, SQLITE_TRANSIENT);
     return sqlite3_step(b->extract) == SQLITE_ROW && sqlite3_column_type(b->extract, 0) != SQLITE_NULL;
 }
+// 读取文字字段，并检查空间。
 bool ui_json_text(UiBridge *b, const char *document, const char *path, char *out, size_t capacity) {
     if(!capacity) return false;
     out[0] = '\0';
@@ -36,10 +39,12 @@ bool ui_json_text(UiBridge *b, const char *document, const char *path, char *out
     snprintf(out, capacity, "%s", (const char *)value);
     return true;
 }
+// 读取整数，缺少时用默认值。
 int64_t ui_json_int(UiBridge *b, const char *document, const char *path, int64_t fallback) {
     if(!extract(b, document, path)) return fallback;
     return sqlite3_column_int64(b->extract, 0);
 }
+// 处理文字里的引号，生成合法 JSON。
 bool ui_json_quote(UiBridge *b, const char *value, char *out, size_t capacity) {
     sqlite3_stmt *stmt = NULL;
     if(!b->json || sqlite3_prepare_v2(b->json, "SELECT json_quote(?)", -1, &stmt, NULL) != SQLITE_OK) return false;
@@ -80,6 +85,7 @@ bool ui_bridge_init(UiBridge *b) {
     b->last_attempt = (uint32_t)-1000;
     return true;
 }
+// 关闭 socket 和 JSON 解析资源。
 void ui_bridge_close(UiBridge *b) {
     disconnect(b);
     if(b->extract) sqlite3_finalize(b->extract);

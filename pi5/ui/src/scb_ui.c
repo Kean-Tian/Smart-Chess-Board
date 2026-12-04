@@ -1,3 +1,4 @@
+// 处理页面、按钮和后台显示。
 /* Native Pi UI: real players, local service events, physical games and saved review. */
 #include "scb_ui.h"
 #include "player_store.h"
@@ -112,6 +113,7 @@ static void draw_position(int x, int y, int size, const char *fen);
 static int diagnostic_square(int row, int column);
 static bool command(const char *format, ...);
 
+// 选择字号。
 static const lv_font_t *font(int size) {
     switch(size) {
         case 20: return &lv_font_montserrat_20;
@@ -121,6 +123,7 @@ static const lv_font_t *font(int size) {
         default: return &lv_font_montserrat_24;
     }
 }
+// 取得当前页面。
 static lv_obj_t *root(void) { return lv_screen_active(); }
 static lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t fill, int radius) {
     /* 卡片的公共样式；坐标相对于 parent，而不是始终相对于屏幕。 */
@@ -146,6 +149,7 @@ static lv_obj_t *text(lv_obj_t *parent, const char *value, int x, int y, int w, 
     lv_label_set_text(o, value);
     return o;
 }
+// 限制文字范围，避免遮住别的控件。
 static void clipped_text(lv_obj_t *parent, const char *value, int x, int y, int w, int size, uint32_t color) {
     lv_obj_t *label = text(parent, value, x, y, w, size, color);
     lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
@@ -179,10 +183,12 @@ static lv_obj_t *button(lv_obj_t *parent, const char *title, int x, int y, int w
     lv_obj_add_event_cb(b, click, LV_EVENT_CLICKED, hit);
     return b;
 }
+// 设置按钮能不能点。
 static void disable(lv_obj_t *o, bool condition) {
     if(condition) lv_obj_add_state(o, LV_STATE_DISABLED);
     else lv_obj_remove_state(o, LV_STATE_DISABLED);
 }
+// 重新读取玩家和当前选择。
 static bool reload_players(void) {
     memset(&selected, 0, sizeof(selected));
     row_count = player_count = 0;
@@ -234,6 +240,7 @@ static void shell(const char *title, const char *subtitle) {
     title_label = text(root(), title, current == UI_HOME ? 32 : 136, 104, current == UI_HOME ? 656 : 552, 40, INK);
     text(root(), subtitle, 32, 190, 656, 24, MUTED);
 }
+// 创建主菜单卡片。
 static void feature(const char *title, const char *description, const char *symbol,
                     int x, int y, const char *id, UiScreen destination, bool primary) {
     bool has_page = destination < UI_SCREEN_COUNT;
@@ -443,6 +450,7 @@ static void history(void) {
     disable(button(root(), "Next " LV_SYMBOL_RIGHT, 368, 1090, 320, 88, false, "next-history", A_HISTORY_PAGE, 4, NULL), total < 0 || offset + 4 >= total);
     status_label = text(root(), "", 32, 1192, 656, 20, RED);
 }
+// 保存下拉框的选择。
 static void dropdown_event(lv_event_t *event) {
     lv_obj_t *o = lv_event_get_target(event);
     if(o == port_dropdown) config.port_index = (int)lv_dropdown_get_selected(o);
@@ -617,6 +625,7 @@ static int diagnostic_square(int row, int column) {
      * 传感器 O 的实物屏幕位置不变，只改编号及棋子赋值。 */
     return (7-row)*8+column;
 }
+// 创建串口选择和连接按钮。
 static void board_connector(int y) {
     port_dropdown = lv_dropdown_create(root());
     lv_obj_set_pos(port_dropdown, 32, y);
@@ -672,6 +681,7 @@ static void diagnostics(void) {
 #include "custom_position_ui.inc"
 #include "user_preset_ui.inc"
 
+// 显示指导建议或失败原因。
 static void coaching_page(void) {
     shell("AI coaching", "Optional online advice / each player decides independently.");
     for(int i = 0; i < 2; ++i) {
@@ -687,6 +697,7 @@ static void coaching_page(void) {
                             "retry-ai-coach", A_COACH_RETRY, 0, NULL);
     text(root(), "Advice does not move pieces or change the game.\nYou can continue if the service is unavailable.", 32, 1166, 656, 20, MUTED);
 }
+// 显示电脑走法和额外操作。
 static void instructions(void) {
     shell("Computer move", "Follow the steps on the physical board.");
     button(root(),"STOP motion",400,16,288,56,true,"stop-motion",A_GAME_STOP,0,NULL);
@@ -777,6 +788,7 @@ static void move_editor(void) {
     button(root(), "Confirm", 32, 1140, 320, 88, true, "save-move", A_SAVE, 0, "game");
     button(root(), "Cancel", 368, 1140, 320, 88, false, "cancel-move", A_NAV, UI_GAME, "game");
 }
+// 先确认，再删除玩家。
 static void delete_dialog(void) {
     lv_obj_t *overlay = box(root(), 0, 0, 720, 1280, 0x30342D, 0);
     lv_obj_set_style_bg_opa(overlay, 190, 0);
@@ -807,10 +819,12 @@ static void save_player(void) {
         scb_ui_show(UI_PROFILES);
     } else lv_label_set_text(form_error, store.error);
 }
+// 处理键盘的提交和取消。
 static void editor_event(lv_event_t *event) {
     if(lv_event_get_code(event) == LV_EVENT_CANCEL) scb_ui_show(current == UI_MOVE_EDITOR ? UI_GAME : UI_PROFILES);
     else save_player();
 }
+// 把错误原因显示出来。
 static void operation_error(const char *message) {
     char saved[sizeof(store.error)];
     snprintf(saved, sizeof(saved), "%s", message);
@@ -824,13 +838,17 @@ static void operation_error(const char *message) {
     lv_label_set_long_mode(detail, LV_LABEL_LONG_DOT);
     button(dialog, "Close", 32, 326, 592, 88, true, "close-error", A_CANCEL, 0, "profiles");
 }
+// 后台在线，不代表 MCU 已连接。
 static bool service_online(void) {
     return bridge.connected && bridge.state[0] && (uint32_t)(lv_tick_get() - bridge.last_state) < 2000;
 }
+// 读取后台的开关状态。
 static bool state_flag(const char *path) { return service_online() && ui_json_int(&bridge, bridge.state, path, 0) != 0; }
+// 文字变了才刷新。
 static void label_value(lv_obj_t *label, const char *value) {
     if(label && strcmp(lv_label_get_text(label), value)) lv_label_set_text(label, value);
 }
+// 更新按钮文字。
 static void button_value(lv_obj_t *button_object, const char *value) {
     if(button_object) label_value(lv_obj_get_child(button_object, 0), value);
 }
@@ -849,7 +867,9 @@ static bool command(const char *format, ...) {
     }
     return true;
 }
+// 向后台要指定页的历史。
 static void request_history(void) { command("{\"cmd\":\"history\",\"offset\":%d}", config.history_offset); }
+// 确认是否结束对局。
 static void end_dialog(void) {
     end_dialog_open = true;
     lv_obj_t *overlay = box(root(), 0, 0, 720, 1280, 0x30342D, 0);
@@ -1205,6 +1225,7 @@ static void click(lv_event_t *event) {
         case A_CUSTOM_VALIDATE: case A_PRESET_LOAD:
         case A_FEN_APPLY: case A_CUSTOM_PAGE:
             position_action(hit); break;
+        // 把设置交给后台，先不开始计时。
         case A_PREPARE: {
             if(position.custom && !position.valid) {
                 snprintf(local_notice, sizeof(local_notice), "Validate the custom position before board setup.");
@@ -1231,9 +1252,12 @@ static void click(lv_event_t *event) {
                 config.coach[0] == 1 ? "true" : "false", config.coach[1] == 1 ? "true" : "false", position.custom ? "custom" : "traditional", quoted_fen)) scb_ui_show(UI_BOARD_SETUP);
             break;
         }
+        // 请后台检查占用是否匹配。
         case A_CHECK: config.verified = false; command("{\"cmd\":\"check\"}"); break;
         case A_VERIFIED: config.verified = !config.verified; refresh_live(); break;
+        // 后台确认通过，才开始游戏。
         case A_START: position.starting = command("{\"cmd\":\"start\",\"verified\":%s}", config.verified ? "true" : "false"); break;
+        // 让后台暂停时钟和运动。
         case A_PAUSE: command(state_flag("$.paused") ? "{\"cmd\":\"resume\"}" : "{\"cmd\":\"pause\"}"); break;
         case A_END: end_dialog(); break;
         case A_CONFIRM_END: {
@@ -1259,6 +1283,7 @@ static void click(lv_event_t *event) {
                 scb_ui_show(UI_SETUP);
             } else command("{\"cmd\":\"automated_movement\",\"enabled\":%s}", state_flag("$.automated_movement") ? "false" : "true");
             break;
+        // 关掉提示，也不能走非法棋。
         case A_GUIDANCE:
             if(current == UI_SETUP) {
                 if(hit.value == 2) config.human_guidance = !config.human_guidance;
@@ -1272,8 +1297,10 @@ static void click(lv_event_t *event) {
                 command("{\"cmd\":\"guidance\",\"side\":\"%s\",\"enabled\":%s}", side, state_flag(path) ? "false" : "true");
             }
             break;
+        // 请求新扫描，结果回来再刷新。
         case A_SCAN: command("{\"cmd\":\"scan\"}"); break;
         case A_RESET_FAULT: command("{\"cmd\":\"reset_fault\"}"); break;
+        // 执行前，先让用户确认位置。
         case A_EXECUTE_COMPUTER: {
             motor_prompt(hit.value==14 ? 14 : 11);
             break;
@@ -1326,6 +1353,7 @@ static void click(lv_event_t *event) {
                 command("{\"cmd\":\"confirm_computer\",\"move\":\"%s\"}", move);
             break;
         }
+        // 手动输入也要检查棋规和占用。
         case A_CONFIRM_MOVE:
             { char wanted[8];
               ui_json_text(&bridge, bridge.state, "$.computer_move", wanted, sizeof(wanted));
@@ -1449,6 +1477,7 @@ void scb_ui_init(const char *path) {
     ui_bridge_init(&bridge);
     scb_ui_show(UI_HOME);
 }
+// 退出时停止按住移动，再清理资源。
 void scb_ui_shutdown(void) {
     if(state_flag("$.motor_diagnostics.owned")) {
         ui_bridge_send(&bridge, "{\"cmd\":\"motor_diag_exit\"}");
@@ -1460,13 +1489,17 @@ void scb_ui_shutdown(void) {
     }
     ui_bridge_close(&bridge); player_store_close(&store);
 }
+// 检查用户有没有点退出。
 bool scb_ui_quit_requested(void) { return quit_requested; }
+// 把键盘或粘贴文字填进输入框。
 void scb_ui_text_input(const char *value) {
     if((position.preset_dialog==1 || position.preset_dialog==2 || current == UI_PLAYER_EDITOR || current == UI_MOVE_EDITOR || current == UI_FEN_IMPORT) && name_input) lv_textarea_add_text(name_input, value);
 }
+// 删掉输入框最后一个字符。
 void scb_ui_backspace(void) {
     if((position.preset_dialog==1 || position.preset_dialog==2 || current == UI_PLAYER_EDITOR || current == UI_MOVE_EDITOR || current == UI_FEN_IMPORT) && name_input) lv_textarea_delete_char(name_input);
 }
+// 把回车当成提交。
 void scb_ui_submit(void) {
     if(position.preset_dialog) preset_action((Hit){.action=A_PRESET_SUBMIT});
     else if(current == UI_FEN_IMPORT) position_action((Hit){.action=A_FEN_APPLY});

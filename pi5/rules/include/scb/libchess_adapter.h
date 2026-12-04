@@ -1,3 +1,4 @@
+// 给 Python 调用的 C 棋规接口。
 #ifndef SCB_LIBCHESS_ADAPTER_H
 #define SCB_LIBCHESS_ADAPTER_H
 

@@ -1,4 +1,5 @@
 """Authoritative physical-game state for the native UI, independent of widgets."""
+# 管理棋局、时钟和走法检查。
 from concurrent.futures import ThreadPoolExecutor
 import time
 
@@ -74,6 +75,7 @@ class GameSession:
         self._guide_candidate = ""
         self._guide_uncertain = False
 
+    # 看当前玩家是否开了提示。
     def guidance_enabled(self, *, preference=True):
         """Effective local guidance follows the authoritative side to move.
 
@@ -84,21 +86,25 @@ class GameSession:
         eligible = self.mode == "pvp" or (self.mode == "pvc" and side == self.human)
         return eligible and (self.guidance_sides[side] if preference else True)
 
+    # 读取当前合法目的地提示。
     @property
     def guidance(self):
         # Compatibility state field: derived, never a second stored setting.
         return self.guidance_enabled()
 
+    # 清掉抬子提示，不解除非法警告。
     def _clear_guidance(self):
         self.legal_source, self.legal_destinations = "", []
         if self.feedback_command.startswith("GUIDE "):
             self.feedback_command = "LED_CLEAR"
 
+    # 清掉旧电脑走法的灯光缓存。
     def _clear_computer_feedback(self):
         if self._computer_mark and self.feedback_command == self._computer_mark:
             self.feedback_command = "LED_CLEAR"
         self._computer_mark = None
 
+    # 按当前电脑走法更新灯光提示。
     def refresh_computer_feedback(self, *, allowed=None):
         """Publish verified execution instructions without accepting a move."""
         if allowed is not None:
@@ -122,6 +128,7 @@ class GameSession:
         self._computer_mark = f"MARK {move[:2]} {move[2:4]} LEGAL"
         self.feedback_command = self._computer_mark
 
+    # 重置这次抬子的提示状态。
     def _reset_guidance(self):
         self._guide_position = None
         self._guide_mask = self._guide_at = None
@@ -129,12 +136,14 @@ class GameSession:
         self._guide_uncertain = False
         self._clear_guidance()
 
+    # 取消当前提示和待返回结果。
     def _cancel_guidance(self):
         # Multiple lifts may be a capture: cancel visuals without setting restore/ambiguity.
         self._guide_candidate = ""
         self._guide_uncertain = True
         self._clear_guidance()
 
+    # 把合法目的地交给界面和灯光。
     def _publish_guidance(self):
         source = self._guide_candidate
         if not self.guidance or not source or self.legal_source == source:
@@ -144,6 +153,7 @@ class GameSession:
         mask = sum(1 << ((int(sq[1])-1)*8 + ord(sq[0])-97) for sq in self.legal_destinations)
         self.feedback_command = f"GUIDE {mask:016X}"
 
+    # 识别抬起的棋子，找出合法目的地。
     def _observe_guidance(self):
         # Keep evidence even with Guidance OFF so an explicit ON mid-lift can be safe.
         # These fields have no effect on validation, pending moves, records or clocks.
@@ -206,9 +216,11 @@ class GameSession:
         self.poll_search()
         self.refresh_computer_feedback()
 
+    # 读取双方剩余时间。
     def clock_values(self):
         return tuple(None if value is None else max(0, round(value)) for value in self.clocks)
 
+    # 更新连接状态，断连就停止接招。
     def connection(self, connected):
         self.connected = connected
         if not connected:
@@ -348,6 +360,7 @@ class GameSession:
         self._observe_guidance()
         self.refresh_computer_feedback()
 
+    # 处理抬子、走法和歧义消息。
     def event(self, payload):
         if not self.active or self.paused or self.motion_active or self.committed_generation == self.board_generation:
             return
@@ -373,6 +386,7 @@ class GameSession:
         elif payload.startswith("WAIT PLACE"):
             self._cancel_guidance()
 
+    # 修改提示开关，清掉旧提示。
     def set_guidance(self, enabled, side=None):
         # Legacy side-less PvP requests affect only the player currently to move.
         # PvC callers must explicitly address the human side, never the computer.
@@ -400,6 +414,7 @@ class GameSession:
             self._observe_guidance()
         self.maybe_search()
 
+    # 记录自动移动选择，执行前还要检查。
     def set_automated_movement(self, enabled):
         """Preference only: never schedules a motor operation or changes gameplay."""
         if self.mode != "pvc" or not isinstance(enabled, bool):
@@ -419,6 +434,7 @@ class GameSession:
                 self.search_key = None
             self.maybe_search()
 
+    # 列出电脑走法需要的人工操作。
     def computer_action(self):
         """Describe manual steps and whether the optional motion interface may run."""
         if not self.computer_move or not self.game:
@@ -502,6 +518,7 @@ class GameSession:
             raise ValueError("Post-motion board mismatch")
         return self.commit(move)
 
+    # 取消运动，并要求重新检查棋盘。
     def cancel_motion(self):
         self.motion_active, self.motion_move = False, ""
 
@@ -593,6 +610,7 @@ class GameSession:
         self.maybe_search()
         return True
 
+    # 只更新时钟，不重复处理其他任务。
     def tick_clock_only(self):
         # A command received between timer ticks must charge elapsed time to the old turn.
         now = self.now()
@@ -651,6 +669,7 @@ class GameSession:
         self.feedback_command = "LED_CLEAR"
         self._reset_guidance()
 
+    # 在线程里用局面快照搜索。
     def _search_move(self, fen, legal, history, initial_fen=None):
         if self.engine is None:
             self.engine = self.engine_factory()
@@ -800,6 +819,7 @@ class GameSession:
                 "computer_action": self.computer_action(), "game_status": self.game.status() if self.game else "",
                 "moves": self.game.move_history[-8:] if self.game else []}
 
+    # 停止任务，释放资源。
     def close(self):
         self._clear_computer_feedback()
         self._computer_instruction = None

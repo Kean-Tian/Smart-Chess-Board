@@ -1,11 +1,14 @@
 """Bounded hardware operations; game state is mutated only on the UI service thread."""
+# 执行硬件操作，并复查结果。
 import re
 
 
+# 把 MCU 的键值回复拆成字典。
 def values(frame):
     return dict(token.split("=", 1) for token in frame.payload.split() if "=" in token)
 
 
+# 确认没有故障，输出也已停止。
 def stopped_status(link, *, calibrated=False):
     state = values(link.request("STATUS", timeout=0.6))
     if state.get("fault") != "NONE":
@@ -17,6 +20,7 @@ def stopped_status(link, *, calibrated=False):
     return state
 
 
+# 向 MCU 要一份新的稳定棋盘。
 def fresh_snapshot(link):
     # The MCU waits for new stable frames AFTER this request, rather than
     # returning an old BOARD event buffered before motion finished.
@@ -29,6 +33,7 @@ def fresh_snapshot(link):
     return int(state["occupy"], 16), frame.received_at
 
 
+# 清故障后，再查停止状态和棋盘。
 def reset_fault(link):
     link.request("CLEAR_FAULT", timeout=0.6)
     stopped_status(link)
@@ -37,6 +42,7 @@ def reset_fault(link):
     return mask
 
 
+# 执行移动，失败或取消就 STOP。
 def execute_motion(link, move, cancelled):
     """A request is issued only by explicit UI action with runtime opt-in."""
     def check():

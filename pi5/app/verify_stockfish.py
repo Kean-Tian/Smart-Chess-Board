@@ -1,4 +1,5 @@
 """Verify bundled binary against the checksum recorded during official download."""
+# 检查引擎文件是否完整。
 import hashlib
 import json
 from pathlib import Path

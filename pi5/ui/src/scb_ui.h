@@ -1,3 +1,4 @@
+// 界面的启动、刷新和输入接口。
 #ifndef SCB_TOUCH_UI_H
 #define SCB_TOUCH_UI_H
 #include "lvgl.h"

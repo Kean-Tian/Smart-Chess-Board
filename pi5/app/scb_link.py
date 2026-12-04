@@ -1,4 +1,5 @@
 """Pi-side USB client. This module never opens Raspberry Pi GPIO lines."""
+# 管理串口收发、请求编号和心跳。
 from __future__ import annotations
 
 import os
@@ -20,6 +21,7 @@ class Frame:
 
 
 # Decode one MCU protocol line into a reply or an unsolicited event.
+# 把 MCU 消息拆成类型、编号和内容。
 def parse_frame(line: str) -> Frame:
     parts = line.strip().split(maxsplit=2)
     if not parts:
@@ -40,6 +42,7 @@ def parse_frame(line: str) -> Frame:
 
 
 # Convert the wire mask to readable logical squares; this does not calibrate physical orientation.
+# 把占用数据换成易读的格子名。
 def format_occupancy(payload: str) -> str:
     if len(payload) != 16 or any(ch not in "0123456789abcdefABCDEF" for ch in payload):
         raise ValueError("Invalid occupancy mask")
@@ -52,6 +55,7 @@ def format_occupancy(payload: str) -> str:
                      for square in range(64) if mask & (1 << square))
 
 
+# 清掉终端输入里的控制字符。
 def normalize_terminal_command(line: str) -> str:
     """Accept lowercase command names, but never send terminal escape bytes."""
     if any((ord(ch) < 32 and ch != '\t') or ord(ch) > 126 for ch in line):
@@ -62,6 +66,7 @@ def normalize_terminal_command(line: str) -> str:
 
 
 # Format replies and sensor events for the terminal without changing the wire protocol.
+# 把 MCU 回复整理成可读文字。
 def format_frame(frame: Frame) -> str:
     if frame.kind in {"BOARD", "RAW"}:
         try:
@@ -97,6 +102,7 @@ def format_frame(frame: Frame) -> str:
     return f"Message type={frame.kind} | Payload={frame.payload}"
 
 
+# 分别显示扫描、消抖和往返时间。
 def format_scan_timing(frame: Frame, reply_ms: float) -> str:
     """Format MCU frame statistics separately from the host SCAN round trip."""
     if frame.kind != "TIMING":
@@ -116,6 +122,7 @@ def format_scan_timing(frame: Frame, reply_ms: float) -> str:
             f"SCAN round trip={reply_ms:.3f} ms | Scan overruns={values['misses']}")
 
 
+# 打印这次扫描的计时结果。
 def print_scan_report(link):
     """Query the cached board, then query existing MCU timing diagnostics.
 
@@ -146,6 +153,7 @@ class ScbLink:
     """
 
     # Start serial reception, check PING, then start the background heartbeat.
+    # 准备初始状态。
     def __init__(self, serial_port):
         self.serial = serial_port
         self.events = queue.Queue(maxsize=128)
@@ -175,6 +183,7 @@ class ScbLink:
             raise
         self._heartbeat.start()
 
+    # 打开串口，开始接收消息。
     @classmethod
     # Open the USB-UART port at 115200 baud and allow reset transients to settle.
     def open(cls, port="/dev/ttyACM0", *, exclusive=False):
@@ -197,6 +206,7 @@ class ScbLink:
             raise
 
     # Send one ASCII command line with a request ID; serialize concurrent writes.
+    # 写完临时文件，再替换旧预设。
     def _write(self, command, request_id):
         if not command or any((ord(ch) < 32 and ch != '\t') or ord(ch) > 126
                               for ch in command):
@@ -213,15 +223,18 @@ class ScbLink:
         if self._motion_log and command.split()[0] in {"ARM","STOP","HOME","SNAPSHOT","MAGNET","MAGNET_PULSE","MOTOR_TEST","MOTION_BEGIN","MOTION_END","MOTOR_COORD","MOTOR_REFERENCE","MOTOR_ENABLE","MARK"}:
             print(f'{time.time():.3f} TX @{request_id} {command}',flush=True)
 
+    # 生成下一条请求编号。
     def _next_id(self):
         with self._lock:
             self._counter = self._counter % 2_000_000_000 + 1
             return self._counter
 
+    # 发送消息，不单独等待回复。
     def _fire(self, command):
         self._write(command, self._next_id())
 
     # Reassemble serial lines, match replies by ID and queue asynchronous board events.
+    # 持续收消息，分发回复和主动事件。
     def _read_loop(self):
         # Serial timeouts may split lines. Preserve fragments until newline.
         fragment = bytearray()
@@ -275,6 +288,7 @@ class ScbLink:
                         pending.put(Frame("ERR", None, "DISCONNECTED"))
 
     # Send PING every 0.5 seconds so the MCU can detect a lost control link.
+    # 定期发心跳，告诉 MCU 连接还在。
     def _heartbeat_loop(self):
         while not self._stop.wait(0.5):
             try:
@@ -284,6 +298,7 @@ class ScbLink:
                 return  # MCU independently disarms after its heartbeat timeout.
 
     # Wait for this command reply; on timeout send STOP without replaying motion.
+    # 发请求，等对应编号的回复。
     def request(self, command, timeout=2.0, wait_done=False):
         request_id = self._next_id()
         pending = queue.Queue()
@@ -312,14 +327,8 @@ class ScbLink:
             with self._lock:
                 self._pending.pop(request_id, None)
 
-    def goto(self, square, timeout=30):
-        return self.request(f"GOTO {square}", timeout=timeout, wait_done=True)
-
-    def move(self, source, destination, timeout=30):
-        """Bench-level X-then-Y transport. DONE confirms pulses, not physical success."""
-        return self.request(f"MOVE {source} {destination}", timeout=timeout, wait_done=True)
-
     # Send STOP, finish the background workers and release the serial port.
+    # 停止任务，释放资源。
     def close(self):
         if self._stop.is_set():
             return
@@ -333,9 +342,11 @@ class ScbLink:
             self._heartbeat.join(timeout=0.5)
         self.serial.close()
 
+    # 进入 with 时返回当前对象。
     def __enter__(self):
         return self
 
+    # 离开 with 时释放资源。
     def __exit__(self, *args):
         self.close()
 

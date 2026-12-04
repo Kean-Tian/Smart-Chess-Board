@@ -1,4 +1,5 @@
 """Run one native UI with its local service; retain SQLite history on exit."""
+# 一起启动 UI 和后台，退出时一起关。
 import argparse
 import os
 from pathlib import Path
@@ -20,8 +21,6 @@ def main():
     arguments = args.arguments
     if arguments[:1] == ["--"]:
         arguments = arguments[1:]
-    if any(arg in {"--smoke-test", "--input-test", "--snapshots", "--service-test", "--custom-service-test"} for arg in arguments):
-        return subprocess.call([args.binary, *arguments])
     database = None
     if "--database" in arguments:
         index = arguments.index("--database")

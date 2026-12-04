@@ -1,3 +1,4 @@
+// 玩家数据库接口。
 #ifndef SCB_PLAYER_STORE_H
 #define SCB_PLAYER_STORE_H
 #include <stdbool.h>

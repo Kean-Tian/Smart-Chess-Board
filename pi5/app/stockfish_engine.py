@@ -1,4 +1,5 @@
 """Local Stockfish process, using UCI. No network or cloud API is used."""
+# 通过 UCI 调用本地 Stockfish。
 from __future__ import annotations
 
 import os
@@ -24,6 +25,7 @@ class EngineError(RuntimeError):
     pass
 
 
+# 找到可以运行的 Stockfish。
 def resolve_engine(executable=None):
     explicit = executable or os.environ.get("STOCKFISH_EXECUTABLE")
     if explicit:
@@ -43,6 +45,7 @@ def resolve_engine(executable=None):
 
 class Stockfish:
     # Launch the local Stockfish process, complete UCI setup and configure engine options.
+    # 准备初始状态。
     def __init__(self, executable=None, threads=DEFAULT_ENGINE_THREADS,
                  hash_mb=DEFAULT_ENGINE_HASH_MB, skill=10, startup_timeout=15):
         if not 1 <= threads <= 4 or not 16 <= hash_mb <= 512 or not 0 <= skill <= 20:
@@ -79,6 +82,7 @@ class Stockfish:
             raise
 
     # Read engine output in the background so searches do not block pipe reception.
+    # 后台持续读取引擎输出。
     def _read_output(self):
         try:
             for line in self.process.stdout:
@@ -87,6 +91,7 @@ class Stockfish:
             self._lines.put(None)
 
     # Write one UCI command to the local engine process.
+    # 给 Stockfish 发一行 UCI 命令。
     def _send(self, command):
         if self._closed or self.process.poll() is not None:
             raise EngineError("Stockfish process is not running")
@@ -96,6 +101,7 @@ class Stockfish:
         except (BrokenPipeError, OSError) as exc:
             raise EngineError("Stockfish process disconnected") from exc
 
+    # 等指定回复，超时就报错。
     def _until(self, predicate, timeout):
         deadline = time.monotonic() + timeout
         while True:
@@ -117,16 +123,19 @@ class Stockfish:
             if predicate(line):
                 return line
 
+    # 确认引擎已经准备好。
     def _ready(self, timeout=5):
         self._send("isready")
         self._until(lambda line: line == "readyok", timeout)
 
+    # 通知引擎开始新局。
     def new_game(self):
         with self._transaction:
             self._send("ucinewgame")
             self._ready()
 
     # Send position/go through UCI, enforce the response budget and validate bestmove.
+    # 限时搜索，再检查电脑走法。
     def best_move(self, fen, legal_moves, movetime_ms=DEFAULT_MOVE_TIME_MS, history=None, *, initial_fen=START_FEN):
         # Short searches remain available to explicit diagnostic/test callers.
         if not isinstance(movetime_ms, int) or not 50 <= movetime_ms <= MAX_ENGINE_TURN_MS:
@@ -179,10 +188,12 @@ class Stockfish:
             return move
 
     # Adapt the Game position, legal moves and history to best_move().
+    # 把当前棋局交给 Stockfish。
     def choose(self, game, movetime_ms=DEFAULT_MOVE_TIME_MS):
         return self.best_move(game.fen(), game.legal_moves(), movetime_ms,
                               getattr(game, "move_history", None))
 
+    # 停止任务，释放资源。
     def close(self):
         if self._closed:
             return
@@ -202,8 +213,10 @@ class Stockfish:
             if self.process.stdout:
                 self.process.stdout.close()
 
+    # 进入 with 时返回当前对象。
     def __enter__(self):
         return self
 
+    # 离开 with 时释放资源。
     def __exit__(self, *args):
         self.close()

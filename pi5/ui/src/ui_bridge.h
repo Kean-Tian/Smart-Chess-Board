@@ -1,3 +1,4 @@
+// UI 与后台的消息缓存和接口。
 #ifndef SCB_UI_BRIDGE_H
 #define SCB_UI_BRIDGE_H
 #include <stdbool.h>

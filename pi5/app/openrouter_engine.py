@@ -1,7 +1,8 @@
-"""OpenRouter chess opponent. Only validated UCI moves leave this module.
+"""OpenRouter coaching transport. Only legal move suggestions leave this module.
 
 API reference: https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion
 """
+# 请求在线指导，并检查建议是否合法。
 from __future__ import annotations
 
 import json
@@ -25,11 +26,13 @@ class CoachingHint:
 
 
 class OpenRouterError(RuntimeError):
+    # 准备初始状态。
     def __init__(self, message, retryable=True):
         super().__init__(message)
         self.retryable = retryable
 
 
+# 检查 Key，不显示它的内容。
 def validate_api_key(value):
     if not isinstance(value, str) or not value.strip():
         raise OpenRouterError("Set OPENROUTER_API_KEY before starting AI Mode.", retryable=False)
@@ -42,6 +45,7 @@ def validate_api_key(value):
     return key
 
 
+# 读取响应，限制大小并处理压缩。
 def read_response(response):
     """Expose only response-format metadata, never raw bodies or credentials."""
     headers = getattr(response, "headers", {}) or {}
@@ -87,6 +91,7 @@ def read_response(response):
                               "The response may be incomplete; retry or check your network/proxy.") from exc
 
 
+# 把服务错误换成可读提示。
 def api_error(result, status=None, retry_after=None):
     """Report actionable API error codes without echoing arbitrary server text."""
     problem = result.get("error") if isinstance(result, dict) else None
@@ -113,6 +118,7 @@ def api_error(result, status=None, retry_after=None):
     return OpenRouterError(message, retryable=retryable)
 
 
+# 发送 HTTPS 请求，检查返回内容。
 def chat_completion(messages, api_key, model, timeout=120):
     """Shared HTTP transport for the opponent and the coach."""
     api_key = validate_api_key(api_key)
@@ -162,6 +168,7 @@ def chat_completion(messages, api_key, model, timeout=120):
     return content.strip()
 
 
+# 检查 FEN、合法走法和执棋方。
 def legal_position(fen, legal_moves):
     fields = fen.split()
     legal = tuple(legal_moves)
@@ -172,21 +179,7 @@ def legal_position(fen, legal_moves):
     return ("White" if fields[1] == "w" else "Black"), legal
 
 
-def ask_ai_move(fen, legal_moves, api_key, model, timeout=120):
-    """Keep the original OpenRouter request method, with side-aware prompts."""
-    side, legal = legal_position(fen, legal_moves)
-    messages = [
-        {"role": "system", "content": f"You play {side} in standard chess. "
-         "Pick one move from the supplied legal UCI moves. "
-         "Reply with only that move, with no other text."},
-        {"role": "user", "content": f"FEN: {fen}\nLegal UCI moves: {' '.join(legal)}"},
-    ]
-    move = chat_completion(messages, api_key, model, timeout).lower()
-    if move not in legal:
-        raise OpenRouterError("OpenRouter returned a move outside the legal-move list.")
-    return move
-
-
+# 拿到建议后，再检查是否合法。
 def ask_coaching_hint(fen, legal_moves, api_key, model, timeout=120):
     side, legal = legal_position(fen, legal_moves)
     messages = [
@@ -217,46 +210,10 @@ def ask_coaching_hint(fen, legal_moves, api_key, model, timeout=120):
     return CoachingHint(move.strip().lower(), hint)
 
 
-class OpenRouter:
-    def __init__(self, api_key=None, model=None, timeout=120, attempts=3, report=print):
-        self.api_key = validate_api_key(api_key if api_key is not None else os.environ.get("OPENROUTER_API_KEY", ""))
-        self.model = (model or os.environ.get("OPENROUTER_MODEL") or "openrouter/free").strip()
-        if not self.model or any(ord(c) < 32 for c in self.model):
-            raise ValueError("Provide a valid OpenRouter model ID")
-        if timeout <= 0 or not 1 <= attempts <= 3:
-            raise ValueError("Use a positive timeout and 1..3 attempts")
-        self.timeout, self.attempts, self.report = timeout, attempts, report
-        self.name = f"OpenRouter ({self.model})"
 
-    def choose(self, game, movetime_ms=500):
-        # movetime_ms configures Stockfish only; OpenRouter uses its HTTP timeout.
-        legal = tuple(game.legal_moves())
-        if not legal:
-            return None
-        fen = game.fen()
-        return self._retry(lambda: ask_ai_move(fen, legal, self.api_key, self.model, self.timeout),
-                           "AI is thinking")
-
-    def coach(self, game):
-        legal = tuple(game.legal_moves())
-        if not legal:
-            return None
-        fen = game.fen()
-        return self._retry(lambda: ask_coaching_hint(fen, legal, self.api_key, self.model, self.timeout),
-                           "AI coach is thinking")
-
-    def _retry(self, operation, label):
-        for attempt in range(1, self.attempts + 1):
-            self.report(f"{label}... (attempt {attempt}/{self.attempts})")
-            try:
-                return operation()
-            except OpenRouterError as exc:
-                if not exc.retryable or attempt == self.attempts:
-                    raise
-                self.report(str(exc))
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        pass
+# 读取并检查所选模型。
+def coaching_model(model=None):
+    value = (model or os.environ.get("OPENROUTER_MODEL") or "openrouter/free").strip()
+    if not value or any(ord(c) < 32 for c in value):
+        raise ValueError("Provide a valid OpenRouter model ID")
+    return value

@@ -1,3 +1,4 @@
+// 按住移动，松开或失焦就停。
 static void button_value(lv_obj_t *, const char *);
 /* Read-only framework; no UI control can enable unverified actuators. */
 static lv_obj_t *motor_summary, *motor_message, *motor_stop;
@@ -12,6 +13,7 @@ static void motor_parameter_edit(lv_event_t *event) {
                     lv_textarea_get_text(lv_event_get_target(event)));
 }
 
+// 按选定方向发送有限步数。
 static bool motor_direction(int i) {
     /* One uninterrupted diagnostic, bounded by both pulses and duration. */
     unsigned start=motor_speed<3000 ? motor_speed : 3000;
@@ -19,9 +21,11 @@ static bool motor_direction(int i) {
     const int a[]={-pulses,0,0,pulses},b[]={0,-pulses,pulses,0};
     return command("{\"cmd\":\"motor_diag_run\",\"steps\":[%d,%d],\"start\":%u,\"maximum\":%u,\"acceleration\":4800,\"hold\":true,\"hardware_confirmed\":true}",a[i],b[i],start,motor_speed);
 }
+// 松开或离开窗口，就请求停止。
 void scb_ui_release_jog(void) {
     if(motor_held) { motor_held=false; command("{\"cmd\":\"motor_diag_stop\"}"); }
 }
+// 按住时续期，松开时停止。
 static void motor_hold_event(lv_event_t *event) {
     static uint32_t last;
     lv_event_code_t code=lv_event_get_code(event);
@@ -35,9 +39,11 @@ static void motor_hold_event(lv_event_t *event) {
 }
 static int motor_pending_screen = -1;
 static struct { lv_obj_t *panel,*input[4],*keyboard,*error; int operation; UiScreen return_screen; char move[8]; } motor_form;
+// 让键盘输入当前选中的框。
 static void motor_focus(lv_event_t *event) {
     if(motor_form.keyboard) lv_keyboard_set_textarea(motor_form.keyboard,lv_event_get_target(event));
 }
+// 显示电机参数和确认表单。
 static void motor_prompt(int operation) {
     if(operation==5) { command("{\"cmd\":\"motor_diag_stop\"}"); return; }
     if(motor_form.panel) return;
@@ -93,6 +99,7 @@ static void motor_prompt(int operation) {
     lv_obj_t *confirm=button(motor_form.panel,operation==15 ? "Set speed" : operation==6 ? "Confirm measurement & save" : "Confirm safe & run once",232,650,440,64,true,"motor-form-confirm",A_MOTOR_FORM,1,NULL);
     lv_obj_set_style_text_font(confirm,font(20),0);
 }
+// 检查参数，再把操作交给后台。
 static void motor_form_action(bool confirm) {
     if(!motor_form.panel) return;
     if(!confirm) { scb_ui_show(motor_form.return_screen); return; }
@@ -172,6 +179,7 @@ static void motor_form_action(bool confirm) {
 
 /* These conditions gate a safe hardware read/session, never page navigation.
  * Incomplete calibration intentionally does not prevent reading configuration. */
+// 检查现在能不能读取电机状态。
 static const char *motor_read_block_reason(void) {
     if(!service_online()) return "Service disconnected: status unknown; this page remains viewable.";
     if(!state_flag("$.board_connected")) return "Board disconnected: motor/magnet states unknown. Choose a USB port and tap Connect board.";
@@ -190,6 +198,7 @@ static const char *motor_read_block_reason(void) {
 }
 
 static uint32_t motor_setup_at;
+// 分派电机和电磁铁操作。
 static void motor_simple_run(int op) {
     if(op==16 || op==17) {
         command("{\"cmd\":\"%s\",\"maximum\":%u}",op==16 ? "motor_diag_home" : "motor_diag_set_home",motor_speed); return;
@@ -201,6 +210,7 @@ static void motor_simple_run(int op) {
     if(op==4) { command("{\"cmd\":\"motor_diag_run\",\"operation\":\"magnet_latch\",\"hardware_confirmed\":true}"); return; }
     motor_prompt(op);
 }
+// 显示电机、速度和 STOP 控件。
 static void motor_test_page(void) {
     shell("Motor & Magnet Test","");
     board_connector(250);
@@ -231,6 +241,7 @@ static void motor_test_page(void) {
     motor_stop=button(root(),"STOP",32,motor_mode ? 1040 : 1010,656,90,true,"motor-stop",A_MOTOR_STOP,0,NULL);
     fault_reset_button=button(root(),"Reset fault",32,1130,656,64,false,"reset-fault",A_RESET_FAULT,0,NULL);
 }
+// 刷新状态，失联或故障就停。
 static void refresh_motor_test(void) {
     if(current!=UI_MOTOR_TEST) return;
     bool connected=service_online() && state_flag("$.board_connected");

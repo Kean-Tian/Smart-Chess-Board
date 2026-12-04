@@ -2,6 +2,7 @@
 
 No controller configuration or gameplay readiness is changed by saving a record.
 """
+# 保存电机测量和验证记录。
 import datetime
 import json
 import math
@@ -12,6 +13,7 @@ import fcntl
 from contextlib import contextmanager
 
 
+# 整理电机实际移动的测量值。
 def measurement(run, dx, dy, confirmed):
     if confirmed is not True or not run or not run.get('completed') or run.get('operation') in ('magnet','calibrated','transfer'):
         raise ValueError('Confirm a measured displacement from a completed independent motor test')
@@ -42,7 +44,9 @@ def measurement(run, dx, dy, confirmed):
 
 
 class MotorCalibration:
+    # 准备初始状态。
     def __init__(self,path): self.path=Path(path)
+    # 锁住文件，防止同时改写。
     @contextmanager
     def locked(self):
         self.path.parent.mkdir(parents=True,exist_ok=True)
@@ -50,12 +54,14 @@ class MotorCalibration:
             fcntl.flock(lock,fcntl.LOCK_EX)
             try: yield
             finally: fcntl.flock(lock,fcntl.LOCK_UN)
+    # 读取校准文件，检查格式。
     def document(self):
         if not self.path.exists(): return dict(version=1,measurements=[])
         data=json.loads(self.path.read_text())
         if not isinstance(data,dict) or data.get('version')!=1 or not isinstance(data.get('measurements'),list):
             raise ValueError('Invalid motor calibration file; preserve it and recover manually')
         return data
+    # 读取已保存的测量记录。
     def records(self):
         data=self.document()
         if len(data['measurements'])>1000: raise ValueError('Calibration record limit reached')
@@ -65,6 +71,7 @@ class MotorCalibration:
                     not math.isfinite(row['steps_per_mm']) or row['steps_per_mm']<=0):
                 raise ValueError('Invalid saved motor measurement; preserve file and recover manually')
         return data['measurements']
+    # 保存新的测量记录。
     def save(self,record):
         with self.locked():
             records=self.records()
@@ -73,6 +80,7 @@ class MotorCalibration:
             data=self.document();data['measurements']=records
             self.write(data)
         return record
+    # 读取电机配置和验证记录。
     def profile(self):
         from calibrated_motion import validate_profile, fingerprint
         value=self.document().get('motion_profile')
@@ -82,6 +90,7 @@ class MotorCalibration:
         p=validate_profile(value['parameters'])
         if value.get('fingerprint')!=fingerprint(p): raise ValueError('Motion configuration fingerprint mismatch')
         return value
+    # 检查配置后保存，不自动放行电机。
     def save_profile(self,parameters,confirmed,*,provisional=False):
         from calibrated_motion import validate_profile,fingerprint
         if confirmed is not True and not provisional: raise ValueError('Confirm measured configuration explicitly')
@@ -94,6 +103,7 @@ class MotorCalibration:
             if provisional: data['motion_profile']['provisional']=True
             self.write(data)
         return self.profile()
+    # 记下谁验证了哪一项。
     def attest(self,check,operator,reference,confirmed):
         from calibrated_motion import EVIDENCE_CHECKS
         if (check not in EVIDENCE_CHECKS or confirmed is not True or
@@ -107,6 +117,7 @@ class MotorCalibration:
                 fingerprint=p['fingerprint'],timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat())
             data=self.document();data['motion_profile']=p;self.write(data)
         return p
+    # 先写新文件，写完再替换旧文件。
     def write(self,data):
         self.path.parent.mkdir(parents=True,exist_ok=True)
         name=None

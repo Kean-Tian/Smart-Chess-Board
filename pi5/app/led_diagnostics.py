@@ -4,6 +4,7 @@ No serial connection, clock/game/store mutation, motor command or dedicated thre
 is created here. The service loop alone changes state; a single worker may have
 one bounded request in flight. Exit retains ownership until a final clear ACK.
 """
+# 处理 UI 的灯光测试。
 from collections import deque
 import time
 
@@ -13,17 +14,20 @@ COLORS = {"red": (32, 0, 0), "green": (0, 32, 0), "blue": (0, 0, 32),
 CODES = {rgb: name[0].upper() if name != "off" else "." for name, rgb in COLORS.items()}
 
 
+# 检查格子名，换成数字编号。
 def square_index(square):
     if not isinstance(square, str) or len(square) != 2 or square[0] not in "abcdefgh" or square[1] not in "12345678":
         raise ValueError("Choose a square a1-h8")
     return (int(square[1]) - 1) * 8 + ord(square[0]) - 97
 
 
+# 把数字编号换成格子名。
 def square_name(index):
     return chr(97 + index % 8) + str(index // 8 + 1)
 
 
 class LedDiagnostics:
+    # 准备初始状态。
     def __init__(self, executor, now=time.monotonic):
         self.executor, self.now = executor, now
         self.owned = self.closing = self.running = self.paused = False
@@ -45,6 +49,7 @@ class LedDiagnostics:
         self.started = self.ended = None
         self.transition_index = 0
 
+    # 取消旧任务，忽略它迟到的结果。
     def _cancel(self):
         self.generation += 1
         self.queue.clear()
@@ -52,6 +57,7 @@ class LedDiagnostics:
             self.future.cancel()  # Running requests finish before the final clear.
         self.running = self.paused = False
 
+    # 发清灯命令，等 MCU 回复。
     def _clear(self, after="idle", closing=False):
         self._cancel()
         self.needs_clear, self.clear_stage, self.after_clear = True, "status", after
@@ -61,6 +67,7 @@ class LedDiagnostics:
         self.phase = "stopping" if closing else "clearing"
         self.ended = self.now()
 
+    # 先检查状态，再进入诊断。
     def enter(self, mode, link):
         if mode not in {"auto", "manual", "current"}:
             raise ValueError("Unknown LED diagnostic page")
@@ -73,6 +80,7 @@ class LedDiagnostics:
         self._clear()
         self.message = "Checking idle outputs and clearing LEDs..."
 
+    # 开始当前流程。
     def start(self):
         if self.mode != "auto" or not self.owned or self.closing:
             raise ValueError("Open Automatic RGB Test first")
@@ -81,6 +89,7 @@ class LedDiagnostics:
         self._clear("auto")
         self.message = "Starting all 64 squares: red, green, blue, off."
 
+    # 暂停，并保留剩余状态。
     def pause(self):
         if self.mode != "auto" or not self.running:
             raise ValueError("No automatic sequence is running")
@@ -88,12 +97,14 @@ class LedDiagnostics:
         self.phase = "paused"
         self.message = "Paused; the last dispatched color may finish. No next color is queued."
 
+    # 检查通过后再继续。
     def resume(self):
         if not self.paused:
             raise ValueError("Automatic sequence is not paused")
         self.paused = False
         self.phase, self.due = "running", self.now() + .2
 
+    # 检查手动选的格子和颜色。
     def manual(self, square, color):
         if self.mode != "manual" or not self.owned or self.closing:
             raise ValueError("Open Manual LED Test first")
@@ -105,6 +116,7 @@ class LedDiagnostics:
         self.queue = deque(t for t in self.queue if t[1] != index)
         self.queue.append(("manual", index, color))
 
+    # 切换灯光测试图案。
     def load(self, pattern):
         if self.mode != "current" or not self.owned or self.closing:
             raise ValueError("Open Current Limit Test first")
@@ -115,11 +127,13 @@ class LedDiagnostics:
         self._clear("pattern")
         self.message = "Applying existing 32/255 limit; external current measurement required."
 
+    # 停止当前操作。
     def stop(self, exit_mode=False):
         if self.owned:
             self._clear(closing=exit_mode)
             self.message = "Finishing in-flight request, then clearing LEDs..."
 
+    # 断连后，把硬件状态标为未知。
     def lost(self):
         if not self.owned:
             return
@@ -129,6 +143,7 @@ class LedDiagnostics:
         self.blocked_link = self.link
         self.message = "Disconnected. Sequence stopped; LEDs unknown. Reconnect to acknowledge a clear."
 
+    # 把等待硬件的工作交给线程。
     def _submit(self, command, tag, index=None, color=None):
         generation, link = self.generation, self.link
         def operation():
@@ -138,12 +153,14 @@ class LedDiagnostics:
         self.future = self.executor.submit(operation)
         self.pending = (generation, tag, index, color)
 
+    # 生成图案需要的灯光操作。
     def _pattern_tasks(self):
         color = ("red", "green", "blue", "white")[self.transition_index] if self.pattern == "transition" else \
                 "white" if self.pattern == "maximum" else self.pattern
         self.queue = deque(("load", i, color) for i in range(64))
         self.color, self.phase = color, "applying"
 
+    # 收取任务结果，更新当前状态。
     def update(self, link, normal_busy=False):
         if not self.owned:
             return
@@ -237,6 +254,7 @@ class LedDiagnostics:
             self.transition_index = (self.transition_index + 1) % 4
             self._pattern_tasks()
 
+    # 把当前状态交给界面。
     def state(self):
         elapsed = 0 if self.started is None else max(0, (self.ended if self.ended is not None else self.now()) - self.started)
         return {"owned": self.owned, "mode": self.mode, "phase": self.phase, "running": self.running,
@@ -248,6 +266,7 @@ class LedDiagnostics:
                 "elapsed_ms": round(elapsed * 1000), "current_limit_a": 2.0,
                 "measured_current_a": None, "optical_verified": False, "message": self.message}
 
+    # 停止任务，释放资源。
     def close(self, link):
         if not self.owned:
             return

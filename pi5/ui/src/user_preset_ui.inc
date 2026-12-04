@@ -1,5 +1,7 @@
+// 保存、选择和管理用户预设。
 /* Small persistent-library extension to the existing Custom Position editor.
  * Advanced settings remain on their existing optional page, closed by default. */
+// 向后台要一页预设。
 static void preset_request_list(void) {
     position.preset_loading=true;
     ++position.preset_request_id;
@@ -7,6 +9,7 @@ static void preset_request_list(void) {
                 position.preset_section ? "user":"builtin",position.preset_offset,position.preset_request_id))
         position.preset_loading=false;
 }
+// 显示预设，选中后载入草稿。
 static void preset_positions(void) {
     shell("Preset Positions", "Load a position; manage your own saved presets here.");
     button(root(),"Built-in Presets",32,252,320,64,!position.preset_section,"presets-builtin",A_PRESET_SECTION,0,NULL);
@@ -41,11 +44,13 @@ static void preset_positions(void) {
     disable(button(root(),"Previous",32,1140,320,72,false,"preset-prev",A_CUSTOM_PAGE,-4,NULL),!ready || position.preset_offset==0);
     disable(button(root(),"Next",368,1140,320,72,false,"preset-next",A_CUSTOM_PAGE,4,NULL),!ready || position.preset_offset+4>=count);
 }
+// 读取预设 ID 和名字。
 static void preset_identity(int index,char *name,size_t capacity) {
     char path[80];
     snprintf(path,sizeof(path),"$.presets[%d].id",index); ui_json_text(&bridge,bridge.presets,path,position.preset_target,sizeof(position.preset_target));
     snprintf(path,sizeof(path),"$.presets[%d].name",index); ui_json_text(&bridge,bridge.presets,path,name,capacity);
 }
+// 创建保存或改名表单。
 static void preset_dialog(bool rename,int index) {
     char name[40]="";
     if(rename) preset_identity(index,name,sizeof(name));
@@ -67,6 +72,7 @@ static void preset_dialog(bool rename,int index) {
     position.preset_submit=button(overlay,rename ? "Rename":"Save",32,1140,320,88,true,"preset-submit",A_PRESET_SUBMIT,0,NULL);
     position.preset_cancel=button(overlay,"Cancel",368,1140,320,88,false,"preset-cancel",A_PRESET_CANCEL,0,NULL);
 }
+// 先确认，再删除预设。
 static void preset_delete_dialog(int index) {
     char name[40],message[240];preset_identity(index,name,sizeof(name));
     position.preset_dialog=3;position.preset_pending=false;
@@ -79,6 +85,7 @@ static void preset_delete_dialog(int index) {
     position.preset_submit=button(overlay,"Delete preset",32,900,320,88,true,"preset-submit",A_PRESET_SUBMIT,0,NULL);
     position.preset_cancel=button(overlay,"Cancel",368,900,320,88,false,"preset-cancel",A_PRESET_CANCEL,0,NULL);
 }
+// 处理当前回复，忽略旧结果。
 static void preset_reply(void) {
     if(ui_json_int(&bridge,bridge.presets,"$.request_id",-1)!=(int64_t)position.preset_request_id) return;
     char operation[24];ui_json_text(&bridge,bridge.presets,"$.operation",operation,sizeof(operation));
@@ -104,6 +111,7 @@ static void preset_reply(void) {
     if(!strcmp(operation,"save")) scb_ui_show(UI_CUSTOM_EDITOR);
     else { preset_request_list();scb_ui_show(UI_POSITION_PRESETS); }
 }
+// 处理预设按钮操作。
 static void preset_action(Hit hit) {
     switch(hit.action) {
         case A_PRESET_SAVE:

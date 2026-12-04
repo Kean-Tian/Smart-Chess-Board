@@ -1,7 +1,9 @@
 """Pure measured-budget check, not a trajectory planner or actuation permission."""
+# 算时间预算，不直接启动硬件。
 import math
 
 
+# 算总时间，检查运动和吸合上限。
 def transfer_budget(*, approach_us, pickup_us, carry_us, magnet_off_us,
                     release_us, snapshot_us, scheduler_margin_us, measured=False):
     if not isinstance(measured, bool):

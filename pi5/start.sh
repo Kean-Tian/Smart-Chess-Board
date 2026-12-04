@@ -1,4 +1,5 @@
 #!/bin/sh
+# 启动 UI，或设置指导服务的 Key。
 set -eu
 export PYTHONDONTWRITEBYTECODE=1
 task_root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

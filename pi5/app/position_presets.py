@@ -1,4 +1,5 @@
 """Normal-product position catalog; add entries here, never special-case gameplay."""
+# 提供并验证内置布局。
 from board_game import Game
 
 STANDARD_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'
@@ -11,6 +12,7 @@ PRESETS = (
 )
 
 
+# 用正式棋规库检查这个 FEN。
 def validate_position(fen):
     """Same validated native initialization used by GameSession.prepare(fen=...)."""
     with Game(fen=fen) as game:

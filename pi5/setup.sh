@@ -1,4 +1,5 @@
 #!/bin/sh
+# 安装依赖并编译棋规，保留用户数据。
 set -eu
 task_root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$task_root"

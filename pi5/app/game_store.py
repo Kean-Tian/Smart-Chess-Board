@@ -1,4 +1,5 @@
 """Shared SQLite players and actual games; never seeds demonstration records."""
+# 用 SQLite 保存玩家关联和对局。
 from pathlib import Path
 import os
 import sqlite3
@@ -32,9 +33,11 @@ class GameStore:
             self.db.close()
             raise
 
+    # 停止任务，释放资源。
     def close(self):
         self.db.close()
 
+    # 读取上次选的串口。
     def board_settings(self):
         return dict(self.db.execute("SELECT port FROM board_settings WHERE id=1").fetchone())
 

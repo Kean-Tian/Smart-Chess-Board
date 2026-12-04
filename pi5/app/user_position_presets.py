@@ -3,6 +3,7 @@
 One small JSON document, validated with the production FEN API, atomically
 replaced under a file lock. Corrupt input is preserved and mutations are blocked.
 """
+# 保存用户自己的布局。
 from contextlib import contextmanager
 import fcntl
 import json
@@ -20,6 +21,7 @@ MAX_FILE_BYTES = 256 * 1024
 NAME_LIMIT = 24
 
 
+# 整理预设列表上的说明。
 def preset_details(preset, builtin=False):
     return dict(preset, builtin=builtin, piece_count=len(fen_board(preset['fen'])),
                 starting_player=preset['fen'].split()[1])
@@ -30,12 +32,14 @@ class PresetStorageError(ValueError):
 
 
 class UserPositionPresets:
+    # 准备初始状态。
     def __init__(self, path):
         self.path = Path(path)
         self.error = ''
         self.items = []
         self.reload()
 
+    # 检查预设名字是否有效。
     @staticmethod
     def name(value):
         if not isinstance(value, str):
@@ -45,6 +49,7 @@ class UserPositionPresets:
             raise ValueError('Use 1-24 printable English letters, numbers or punctuation')
         return value
 
+    # 读取预设，文件坏了就报错。
     def _read(self):
         try:
             with self.path.open('rb') as source:
@@ -76,6 +81,7 @@ class UserPositionPresets:
             result.append(dict(id=p['id'], name=name, fen=fen))
         return result
 
+    # 重新读取配置，保留错误提示。
     def reload(self):
         try:
             self.items = self._read()
@@ -85,6 +91,7 @@ class UserPositionPresets:
             self.error = f'Cannot read My Presets: {exc}. The original file is unchanged; restore a valid backup before saving.'
         return not self.error
 
+    # 按分类和页码取预设。
     def page(self, section='builtin', offset=0):
         if section not in {'builtin', 'user'} or type(offset) is not int or offset < 0:
             raise ValueError('Invalid preset library page')
@@ -94,6 +101,7 @@ class UserPositionPresets:
         return dict(section=section, offset=offset, total=len(rows), storage_error=self.error,
                     presets=[preset_details(p, section == 'builtin') for p in rows[offset:offset+4]])
 
+    # 锁住预设文件，避免同时覆盖。
     @contextmanager
     def _locked(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -106,6 +114,7 @@ class UserPositionPresets:
             finally:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
+    # 写完临时文件，再替换旧预设。
     def _write(self, items):
         temporary = None
         replaced = False
@@ -137,11 +146,13 @@ class UserPositionPresets:
                 except OSError:
                     pass
 
+    # 检查预设有没有重名。
     def _unique(self, name, excluding=None):
         if any(p['name'].casefold() == name.casefold() for p in PRESETS) or any(
                 p['name'].casefold() == name.casefold() and p['id'] != excluding for p in self.items):
             raise ValueError('A preset with this name already exists. Choose another name; presets are never overwritten.')
 
+    # 按 ID 找用户预设。
     def _user(self, ident):
         if any(p['id'] == ident for p in PRESETS):
             raise ValueError('Built-in presets cannot be renamed, deleted or overwritten')
@@ -150,6 +161,7 @@ class UserPositionPresets:
                 return p
         raise ValueError('Saved preset no longer exists; reopen My Presets')
 
+    # 保存布局，分配预设 ID。
     def save(self, name, fen):
         name = self.name(name)
         if not isinstance(fen, str):
@@ -163,6 +175,7 @@ class UserPositionPresets:
             self._write(self.items + [p])
         return p
 
+    # 只改名字，保留原 ID。
     def rename(self, ident, name):
         name = self.name(name)
         with self._locked():
@@ -172,6 +185,7 @@ class UserPositionPresets:
             self._write([new if p['id'] == ident else p for p in self.items])
         return new
 
+    # 删除用户预设，不改正式棋局。
     def delete(self, ident, confirmed=False):
         if confirmed is not True:
             raise ValueError('Confirm deletion of this preset first')

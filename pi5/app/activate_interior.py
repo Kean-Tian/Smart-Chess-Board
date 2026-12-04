@@ -1,4 +1,5 @@
 """Record operator measurements offline. No controller connection."""
+# 离线填写电机实测参数，不驱动硬件。
 import argparse
 import copy
 import json
@@ -10,6 +11,7 @@ from game_store import database_path
 from motor_calibration import MotorCalibration
 
 
+# 读取参数，启动程序。
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--store',type=Path,default=database_path().parent/'motor_calibration.json')
