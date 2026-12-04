@@ -116,7 +116,7 @@ class Game:
         if self.rules.scb_rules_is_checkmate(self.handle):
             return "Checkmate. White wins." if self.fen().split()[1] == "b" else "Checkmate. Black wins."
         if self.rules.scb_rules_is_stalemate(self.handle):
-            return "Stalemate."
+            return "Stalemate. Draw (1/2-1/2). The player to move has no legal moves and is not in check. Game over."
         if self.rules.scb_rules_is_draw(self.handle):
             return "Draw by repetition or the 50-move rule."
         if self.rules.scb_rules_is_in_check(self.handle):
