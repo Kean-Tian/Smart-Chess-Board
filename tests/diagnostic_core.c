@@ -92,5 +92,18 @@ int main(void) {
  /* Return-to-origin still requires the magnet OFF, and STOP still releases it. */
  command(&c,"MTEST_RETURN -90 45 6000 10000 4800 0 CONFIRM16\n",3000);assert(!c.moving&&levels[33]);
  command(&c,"STOP\n",4000);assert(!c.magnet&&!levels[33]&&levels[38]);
+ assert(scb_core_init(&c,io,100));
+ command(&c,"PING\nARM\nMTEST_MAGNET ON\nMOTOR_TEST 100 0 3000 10000 4800 0 CONFIRM16\n",1000);
+ assert(c.moving&&levels[33]);
+ command(&c,"MTEST_MOTOR_STOP\n",2000);
+ assert(!c.moving&&c.magnet&&c.diagnostic_magnet_latched&&levels[33]&&levels[38]);
+ command(&c,"MOTOR_TEST 100 0 3000 10000 4800 0 CONFIRM16\n",3000);
+ assert(c.moving&&levels[33]);
+ command(&c,"MTEST_MOTOR_STOP\n",4000);
+ scb_core_tick(&c,5000);assert(c.magnet&&levels[33]&&!c.moving);
+ command(&c,"STOP\n",6000);assert(!c.magnet&&!levels[33]);
+ memset(&motor.state,0,sizeof(motor.state));
+ assert(scb_core_init(&c,io,100));
+
  return 0;
 }

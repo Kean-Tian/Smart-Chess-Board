@@ -387,9 +387,10 @@ class MotorDiagnostics:
         self.run_future=self.motion_io.submit(execute)
 
     # 停止当前操作。
-    def stop(self, link=None, *, exit_mode=False):
+    def stop(self, link=None, *, exit_mode=False, motors_only=False):
         if not self.owned:
             return
+        motors_only = motors_only and not exit_mode and not self.closing
         self.hold_until=0.
         self.authorized = False
         self.holding=False
@@ -405,7 +406,12 @@ class MotorDiagnostics:
         def safe_stop():
             if target is None:
                 raise ValueError('Disconnected: physical output state is unknown')
-            target.request('STOP', timeout=.6)
+            stop_command='MTEST_MOTOR_STOP' if motors_only else 'STOP'
+            try:
+                target.request(stop_command, timeout=.6)
+            except Exception:
+                target.request('STOP', timeout=.6)
+                raise
             # 等已排队的读写退出，再次 STOP，防止迟到的 ON 覆盖退出。
             pending = [self.run_future, self.job[1] if self.job else None,
                        self.magnet_job[1] if self.magnet_job else None]
@@ -417,11 +423,15 @@ class MotorDiagnostics:
                 except Exception:
                     if not future.done():
                         raise ValueError('Diagnostic worker still pending; ownership retained')
-            target.request('STOP', timeout=.6)
-            stopped_status(target)
+            target.request(stop_command, timeout=.6)
+            if motors_only:
+                safe=self.diagnostic_idle(target)
+                self.magnet_active=safe.get('magnet')=='1'
+            else:
+                stopped_status(target)
+                self.magnet_active=False
             if self.closing:
                 self.inspect(target)  # Both drivers and diagnostic pulse engine must be idle.
-            self.magnet_active=False
             if self.home.reference is not None: self.home.read(target)
             return self.inspect(target) if self.simple_session and not self.closing else None
         self.stop_job = self.stop_io.submit(safe_stop)
@@ -483,7 +493,7 @@ class MotorDiagnostics:
                 if epoch==self.epoch:
                     self.home.invalidate();self.blocked_reason=str(exc);self.stop(link)
         if self.hold_until and time.monotonic()>=self.hold_until:
-            self.stop(link)
+            self.stop(link, motors_only=self.directional_active)
         if self.run_future and self.run_future.done():
             job,self.run_future=self.run_future,None
             try:

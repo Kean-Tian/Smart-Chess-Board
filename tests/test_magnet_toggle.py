@@ -12,6 +12,8 @@ class MagnetLink(DiagnosticLink):
         self.on = False
         self.observed = threading.Event()
     def request(self, command, **kwargs):
+        if command=='MTEST_MOTOR_STOP':
+            return Frame('ACK',1,command)
         if command=='MTEST_MAGNET OFF':
             self.on=False
             return Frame('ACK',1,command)
@@ -62,6 +64,19 @@ class MagnetTests(unittest.TestCase):
         self.assertEqual(diagnostic.phase,'idle')
         diagnostic.stop(link);diagnostic.update(link)
         self.assertFalse(link.on)
+
+    def test_direction_release_retains_magnet_until_exit(self):
+        immediate=ImmediateExecutor();link=MagnetLink()
+        diagnostic=MotorDiagnostics(immediate,immediate)
+        diagnostic.simple_session=True;diagnostic.enter(link);diagnostic.update(link)
+        diagnostic.set_magnet(True);diagnostic.update(link)
+        diagnostic.stop(link,motors_only=True);diagnostic.update(link)
+        self.assertTrue(link.on)
+        self.assertTrue(diagnostic.magnet_active)
+        self.assertEqual(diagnostic.phase,'idle')
+        diagnostic.stop(link,exit_mode=True);diagnostic.update(link)
+        self.assertFalse(link.on)
+        self.assertFalse(diagnostic.owned)
 
     def test_queued_on_cannot_run_after_stop(self):
         from concurrent.futures import Future

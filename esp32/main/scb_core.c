@@ -520,6 +520,31 @@ static void command(ScbCore *c, char *line, int64_t now) {
         c->fault[0] = '\0';
         reply(c, "ACK", id, cmd); return;
     }
+    /* Direction release may retain only the explicit manual magnet latch. */
+    if (!strcmp(cmd,"MTEST_MOTOR_STOP") && n==1) {
+        bool keep=c->magnet && c->diagnostic_magnet_latched;
+        if (c->fault[0] || c->diagnostic_deadline || c->transfer_deadline ||
+            (c->moving && (!c->test_motion || c->tracked_motion))) {
+            reply(c,"ERR",id,"BUSY");return;
+        }
+        bool busy=c->moving;unsigned old=c->move_id;
+        if (keep) {
+            if (!c->armed || now-c->last_ping>=SCB_LINK_TIMEOUT_US) {
+                scb_core_fault(c,"LINK_TIMEOUT");reply(c,"ERR",id,"NOT_ARMED");return;
+            }
+            if (!c->io.test_finish || !c->io.test_finish(c->io.ctx)) {
+                scb_core_fault(c,"GPIO");reply(c,"ERR",id,"GPIO");return;
+            }
+            c->test_motion=c->coordinated_motion=c->tracked_motion=false;
+            c->motor.enabled=c->motor.moving=c->motor.referenced=false;
+        } else if (!power_off(c)) {
+            scb_core_fault(c,"GPIO");reply(c,"ERR",id,"GPIO");return;
+        }
+        c->moving=false;c->armed=keep;
+        c->tracker.initialized=false;c->tracker.pending_count=0;
+        if (busy) reply(c,"ERR",old,"STOPPED");
+        reply(c,"ACK",id,cmd);return;
+    }
     if ((!strcmp(cmd, "STOP") || !strcmp(cmd, "DISARM")) && n == 1) {
         c->diagnostic_deadline=0;
         bool busy = c->moving; unsigned old = c->move_id;

@@ -564,11 +564,12 @@ class UiCore:
         self.notice = ""
         cmd = request.get("cmd")
         diagnostic = self.motor_diagnostics
-        if cmd in {"motor_diag_stop", "motor_diag_exit"}:
+        if cmd in {"motor_diag_stop", "motor_diag_exit", "motor_diag_release"}:
             if cmd == "motor_diag_exit":
                 self.motor_page = False
                 self.motor_entry_error = ""
-            diagnostic.stop(self.link, exit_mode=cmd == "motor_diag_exit")
+            diagnostic.stop(self.link, exit_mode=cmd == "motor_diag_exit",
+                            motors_only=cmd == "motor_diag_release" and diagnostic.directional_active)
             return None
         if cmd in {"motor_diag_enter", "motor_diag_setup"}:
             reason = UiCore.motor_entry_reason(self)

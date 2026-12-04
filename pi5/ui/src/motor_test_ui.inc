@@ -23,7 +23,7 @@ static bool motor_direction(int i) {
 }
 // 松开或离开窗口，就请求停止。
 void scb_ui_release_jog(void) {
-    if(motor_held) { motor_held=false; command("{\"cmd\":\"motor_diag_stop\"}"); }
+    if(motor_held) { motor_held=false; command("{\"cmd\":\"motor_diag_release\"}"); }
 }
 // 按住时续期，松开时停止。
 static void motor_hold_event(lv_event_t *event) {
