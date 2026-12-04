@@ -15,7 +15,7 @@ from contextlib import contextmanager
 
 # 整理电机实际移动的测量值。
 def measurement(run, dx, dy, confirmed):
-    if confirmed is not True or not run or not run.get('completed') or run.get('operation') in ('magnet','calibrated','transfer'):
+    if confirmed is not True or not run or not run.get('completed') or run.get('operation') in ('magnet','calibrated','transfer','one_shot'):
         raise ValueError('Confirm a measured displacement from a completed independent motor test')
     if any(isinstance(v, bool) or not isinstance(v,(int,float)) or not math.isfinite(v) for v in (dx,dy)):
         raise ValueError('Enter finite signed X/Y displacement in mm')

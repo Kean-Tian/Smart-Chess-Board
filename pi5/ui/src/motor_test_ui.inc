@@ -47,8 +47,8 @@ static void motor_focus(lv_event_t *event) {
 static void motor_prompt(int operation) {
     if(operation==5) { command("{\"cmd\":\"motor_diag_stop\"}"); return; }
     if(motor_form.panel) return;
-    bool advanced=operation>=7;
-    if(operation<6 && !state_flag("$.motor_diagnostics.confirmation_available")) return;
+    bool advanced=operation>=7 && operation!=18;
+    if((operation<6 || operation==18) && !state_flag("$.motor_diagnostics.confirmation_available")) return;
     if(advanced && operation<13 && operation!=11 && (!state_flag("$.motor_diagnostics.authorized") || !state_flag("$.motor_diagnostics.owned"))) return;
     if(advanced && operation<13 && operation!=11 && !state_flag("$.motor_diagnostics.confirmation_available")) return;
     if(operation==11 && !state_flag("$.automated_movement_ready") && !state_flag("$.automated_movement_readiness.can_reference")) return;
@@ -59,8 +59,8 @@ static void motor_prompt(int operation) {
     motor_form.return_screen=current;
     if(operation==11) ui_json_text(&bridge,bridge.state,"$.computer_move",motor_form.move,sizeof(motor_form.move));
     motor_form.panel=box(root(),16,250,688,750,PAPER,12);
-    text(motor_form.panel,operation==15 ? "Direction speed" : operation==14 ? "Align carriage and confirm automatic movement" : operation==6 ? "Record measured displacement" : operation==8 ? "Apply stored measured calibration" : advanced ? "Confirm calibrated mechanical operation" : operation==4 ? "Confirm short magnet pulse" : "Confirm one independent motor jog",16,16,656,24,INK);
-    motor_form.error=text(motor_form.panel,operation==15 ? "Enter 1..65535 STEP/s." : operation==6 ?
+    text(motor_form.panel,operation==18 ? "A1 to A8 - One Shot" : operation==15 ? "Direction speed" : operation==14 ? "Align carriage and confirm automatic movement" : operation==6 ? "Record measured displacement" : operation==8 ? "Apply stored measured calibration" : advanced ? "Confirm calibrated mechanical operation" : operation==4 ? "Confirm short magnet pulse" : "Confirm one independent motor jog",16,16,656,24,INK);
+    motor_form.error=text(motor_form.panel,operation==18 ? "Up direction (A-). 122880 pulses = provisional 105 mm. Verify clear travel, 1/16 mode/current and cutoff. Saved separately; not a calibration." : operation==15 ? "Enter 1..65535 STEP/s." : operation==6 ?
         "Enter measured signed X/Y mm; one axis must be zero. Verify axis/direction and backlash. Saving does not enable gameplay." :
         operation==14 ? "With motors OFF, align at the named square. Confirm current, clearance and cutoff. An eligible pending Stockfish move may start immediately." :
         operation==12 && state_flag("$.motor_diagnostics.calibrated_motion.positioning_only") ? "Supervised: motors OFF; align carriage at source. One piece only. Verify clear adjacent-square corridor, electrical safety and cutoff. Confirm source alignment; automatic STOP follows." :
@@ -81,7 +81,12 @@ static void motor_prompt(int operation) {
         bool square_input=operation==7 || operation==10 || operation==11 || operation==12 || operation==14;
         lv_textarea_set_accepted_chars(input,square_input ? "abcdefghinor12345678" : operation==6 || operation==9 ? "-0123456789." : "0123456789");
         char speed[16]; snprintf(speed,sizeof(speed),"%u",motor_speed);
-        lv_textarea_set_text(input,operation==15 ? speed : advanced || operation==6 ? "" : operation==4 ? "100" : motor_parameters[i]);
+        char shot_value[16];
+        const char *shot_keys[]={"pulses","start","maximum","acceleration"};
+        const int shot_defaults[]={122880,6000,10000,4800};
+        char shot_path[96];snprintf(shot_path,sizeof(shot_path),"$.motor_diagnostics.one_shot_defaults.%s",shot_keys[i]);
+        snprintf(shot_value,sizeof(shot_value),"%d",(int)ui_json_int(&bridge,bridge.state,shot_path,shot_defaults[i]));
+        lv_textarea_set_text(input,operation==18 ? shot_value : operation==15 ? speed : advanced || operation==6 ? "" : operation==4 ? "100" : motor_parameters[i]);
         if(operation<4) lv_obj_add_event_cb(input,motor_parameter_edit,LV_EVENT_VALUE_CHANGED,(void *)(uintptr_t)i);
         lv_obj_add_event_cb(input,motor_focus,LV_EVENT_FOCUSED,NULL);
         lv_obj_add_event_cb(input,motor_focus,LV_EVENT_CLICKED,NULL);
@@ -104,7 +109,7 @@ static void motor_form_action(bool confirm) {
     if(!motor_form.panel) return;
     if(!confirm) { scb_ui_show(motor_form.return_screen); return; }
     int op=motor_form.operation,count=op==6 ? 2 : op==4 ? 1 : 4;
-    if(op>=7) {
+    if(op>=7 && op!=18) {
         bool queued=false;
         if(op==15) {
             const char *raw=lv_textarea_get_text(motor_form.input[0]); char *end;
@@ -168,6 +173,7 @@ static void motor_form_action(bool confirm) {
     }
     bool queued;
     if(op==6) queued=command("{\"cmd\":\"motor_diag_measure\",\"dx_mm\":%.9g,\"dy_mm\":%.9g,\"confirmed\":true}",values[0],values[1]);
+    else if(op==18) queued=command("{\"cmd\":\"motor_diag_run\",\"operation\":\"one_shot\",\"parameters\":{\"pulses\":%.0f,\"start\":%.0f,\"maximum\":%.0f,\"acceleration\":%.0f},\"hardware_confirmed\":true}",values[0],values[1],values[2],values[3]);
     else if(op==4) queued=command("{\"cmd\":\"motor_diag_run\",\"operation\":\"magnet\",\"duration_ms\":%.0f,\"hardware_confirmed\":true}",values[0]);
     else {
         int a=op<2 ? (int)values[0]*(op==1 ? -1 : 1) : 0;
@@ -237,6 +243,7 @@ static void motor_test_page(void) {
             lv_obj_add_event_cb(b,motor_hold_event,LV_EVENT_ALL,(void *)(intptr_t)i);
         }
     }
+    button(root(),"A1 to A8",32,motor_mode ? 556 : 800,200,motor_mode ? 64 : 72,false,"one-shot",A_MOTOR_RUN,18,NULL);
     button(root(),"Magnet: OFF | Tap ON",32,motor_mode ? 956 : 900,656,72,false,"magnet-toggle",A_MOTOR_RUN,4,NULL);
     motor_stop=button(root(),"STOP",32,motor_mode ? 1040 : 1010,656,90,true,"motor-stop",A_MOTOR_STOP,0,NULL);
     fault_reset_button=button(root(),"Reset fault",32,1130,656,64,false,"reset-fault",A_RESET_FAULT,0,NULL);

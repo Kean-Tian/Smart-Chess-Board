@@ -4,6 +4,7 @@ Reuses UiCore's serial owner, ordinary I/O executor and priority STOP executor.
 Authorization opens prompts only; every physical request needs safety confirmation.
 """
 from diagnostic_home import DiagnosticHome
+import one_shot
 # 处理 UI 的电机诊断和停止。
 from ui_hardware import stopped_status, values
 import math
@@ -18,6 +19,9 @@ class MotorDiagnostics:
     def __init__(self, io, stop_io, motion_io=None, calibration=None, motion=None):
         self.io, self.stop_io = io, stop_io
         self.motion_io, self.calibration = motion_io or io, calibration
+        self.one_shot_path=calibration.path.parent / 'one_shot.json' if calibration else None
+        try: self.one_shot_defaults=one_shot.load(self.one_shot_path)
+        except (OSError,ValueError): self.one_shot_defaults=dict(one_shot.DEFAULTS)
         self.motion=motion;self.holding=False
         self.home = DiagnosticHome()
         self.run_future = None
@@ -189,6 +193,14 @@ class MotorDiagnostics:
         hold=request.get('hold') is True
         if hold: self.hold_until=time.monotonic()+.45
         kind=request.get('operation','motor')
+        shot=kind=='one_shot'
+        shot_parameters=request.get('parameters',dict(self.one_shot_defaults)) if shot else None
+        chunks=one_shot.segments(shot_parameters) if shot else None
+        if shot:
+            if hold or request.get('profile') is not None:
+                raise ValueError('One Shot uses its own finite profile, without direction hold')
+            kind='motor'
+            request=dict(request,steps=[-chunks[0],0], **{k:shot_parameters[k] for k in ('start','maximum','acceleration')})
         self.run_kind=kind
         self.directional_active=hold and kind=='motor'
         steps=request.get('steps'); profile=[request.get('start'),request.get('maximum'),request.get('acceleration')]
@@ -219,6 +231,9 @@ class MotorDiagnostics:
         elif kind=='magnet_latch':
             pass  # Explicit manual ON remains active until OFF/STOP or a fault.
         else: raise ValueError('Unknown diagnostic operation')
+        if shot:
+            one_shot.save(self.one_shot_path,shot_parameters)
+            self.one_shot_defaults=dict(shot_parameters)
         link=self.link; self.cancel=threading.Event(); cancelled=self.cancel
         self.run_epoch=self.epoch; self.phase='running'; self.safe_acknowledged=False
         self.last_run=None; self.progress={}
@@ -240,15 +255,23 @@ class MotorDiagnostics:
                 if cancelled.is_set(): raise ValueError('Diagnostic canceled after ARM')
                 if kind=='motor':
                     confirmation='CONFIRM16_REFERENCE' if reference_profile else 'CONFIRM16'
-                    cmd=f'MOTOR_TEST {steps[0]} {steps[1]} {profile[0]} {profile[1]} {profile[2]} 0 {confirmation}'
-                    if cancelled.is_set() or (hold and time.monotonic()>=self.hold_until):
-                        raise ValueError('Direction released')
-                    reply=link.request(cmd,timeout=30,wait_done=True)
-                    if reply.kind!='DONE': raise ValueError('No pulse-completion DONE')
-                    rows=self.pulse_status(link,profile[1])
-                    if any(rows[a]['issued']!=abs(steps[i]) or rows[a]['requested']!=steps[i] or rows[a]['busy'] for i,a in enumerate(('A','B'))):
-                        raise ValueError('Completed pulse counts do not match request')
-                    result=dict(completed=True,steps=steps,issued=[rows[a]['issued'] for a in ('A','B')],profile=profile,rows=rows,response=reply.payload)
+                    issued=[0,0]
+                    for index,chunk in enumerate(chunks if shot else [None]):
+                        current=[-chunk,0] if shot else steps
+                        cmd=f'MOTOR_TEST {current[0]} {current[1]} {profile[0]} {profile[1]} {profile[2]} 0 {confirmation}'
+                        if cancelled.is_set() or (hold and time.monotonic()>=self.hold_until):
+                            raise ValueError('Direction released')
+                        reply=link.request(cmd,timeout=30,wait_done=True)
+                        if reply.kind!='DONE': raise ValueError('No pulse-completion DONE')
+                        rows=self.pulse_status(link,profile[1])
+                        if any(rows[a]['issued']!=abs(current[i]) or rows[a]['requested']!=current[i] or rows[a]['busy'] for i,a in enumerate(('A','B'))):
+                            raise ValueError('Completed pulse counts do not match request')
+                        issued=[x+rows[a]['issued'] for x,a in zip(issued,('A','B'))]
+                        if shot and index+1<len(chunks): self.diagnostic_idle(link);link.request('ARM',timeout=.6)
+                    result=dict(completed=True,steps=[-sum(chunks),0] if shot else steps,issued=issued,profile=profile,rows=rows,response=reply.payload)
+                    if shot:
+                        result['operation']='one_shot'
+
                 else:
                     link.request('MTEST_MAGNET_ON' if kind=='magnet_latch' else f'MAGNET_PULSE {ms} CONFIRM',timeout=.6)
                     self.magnet_active=True
@@ -569,7 +592,7 @@ class MotorDiagnostics:
 
     # 把当前状态交给界面。
     def state(self):
-        return dict(magnet_active=self.magnet_active, magnet_busy=self.magnet_job is not None or (self.phase=='running' and self.run_kind in ('magnet','magnet_latch')), home_valid=self.home.reference is not None, homing_status=self.home.status, homing_duration=self.home.duration, owned=self.owned, closing=self.closing, phase=self.phase,
+        return dict(one_shot_defaults=dict(self.one_shot_defaults), magnet_active=self.magnet_active, magnet_busy=self.magnet_job is not None or (self.phase=='running' and self.run_kind in ('magnet','magnet_latch')), home_valid=self.home.reference is not None, homing_status=self.home.status, homing_duration=self.home.duration, owned=self.owned, closing=self.closing, phase=self.phase,
                     authorized=self.authorized, actuation_ready=False,
                     confirmation_available=self.owned and self.authorized and self.phase=='idle' and self.status.get('test')=='1' and not self.closing and not self.run_future and not self.job,
                     progress=self.progress, last_run=self.last_run,
