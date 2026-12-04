@@ -58,6 +58,15 @@ class MotorDiagnostics:
             raise ValueError('Diagnostic outputs are not safely idle')
         return safe
 
+    def owns_manual_magnet(self, status):
+        """Recognize only the explicit manual latch, including its pending ACK."""
+        return (self.owned and not self.closing and self.stop_job is None
+                and self.phase not in ('stopping','error')
+                and (self.magnet_active or (self.magnet_job is not None and self.magnet_job[0]==self.epoch))
+                and status.get('manual_magnet')=='1' and status.get('magnet')=='1'
+                and status.get('armed')=='1' and status.get('moving')=='0'
+                and status.get('fault')=='NONE')
+
     def set_magnet(self, on):
         if not isinstance(on,bool): raise ValueError('Magnet state must be ON or OFF')
         if self.link is None: raise ValueError('Connect the board first')

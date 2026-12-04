@@ -594,6 +594,8 @@ class UiCore:
                 raise
         result["round_trip_ms"] = round((time.monotonic() - started) * 1000, 3)
         result["status"] = fields(self.link.request("STATUS", timeout=0.6))
+        result["owned_manual_magnet"] = (self.link is self.motor_diagnostics.link and
+                                          self.motor_diagnostics.owns_manual_magnet(result["status"]))
         if self.sensor_evidence:
             try:
                 self.link.request("DEBOUNCE", timeout=0.6)
@@ -653,7 +655,7 @@ class UiCore:
                     fault = result["status"].get("fault", "NONE")
                     if fault != "NONE":
                         self.latch_fault(fault)
-                    if not result.get("owned_motion") and not self.session.motion_active and not self.game_hold_until and any(result["status"].get(key) == "1" for key in ("armed", "moving", "magnet")):
+                    if not result.get("owned_motion") and not result.get("owned_manual_magnet") and not self.session.motion_active and not self.game_hold_until and any(result["status"].get(key) == "1" for key in ("armed", "moving", "magnet")):
                         self.latch_fault("Unexpected active actuators")
                         self.submit("stop", lambda: self.link.request("STOP", timeout=0.6))
                 elif kind in {"reset_fault", "resume"}:
