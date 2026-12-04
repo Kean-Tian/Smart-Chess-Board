@@ -4,5 +4,6 @@
 bool scb_motor_timer_init(void);
 bool scb_motor_timer_start(void *, const ScbTestPlan *);
 bool scb_motor_timer_stop(void *);
+bool scb_motor_timer_finish(void *);
 bool scb_motor_timer_state(void *, ScbTestState *);
 #endif

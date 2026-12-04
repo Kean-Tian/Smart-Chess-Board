@@ -204,10 +204,10 @@ static void motor_simple_run(int op) {
         command("{\"cmd\":\"%s\",\"maximum\":%u}",op==16 ? "motor_diag_home" : "motor_diag_set_home",motor_speed); return;
     }
     if(op==5) { command("{\"cmd\":\"motor_diag_stop\"}"); return; }
-    if(op==4 && state_flag("$.motor_diagnostics.magnet_busy")) {
-        command("{\"cmd\":\"motor_diag_stop\"}"); return;
+    if(op==4) {
+        command("{\"cmd\":\"motor_diag_magnet\",\"on\":%s}",
+                state_flag("$.motor_diagnostics.magnet_active") ? "false" : "true"); return;
     }
-    if(op==4) { command("{\"cmd\":\"motor_diag_run\",\"operation\":\"magnet_latch\",\"hardware_confirmed\":true}"); return; }
     motor_prompt(op);
 }
 // 显示电机、速度和 STOP 控件。
@@ -272,7 +272,7 @@ static void refresh_motor_test(void) {
             button_value(hits[i].obj,!connected ? "Magnet: Unknown" :
                 state_flag("$.motor_diagnostics.magnet_active") ? "Magnet: ON | Tap OFF" :
                 busy ? "Magnet: Switching | Tap OFF" : "Magnet: OFF | Tap ON");
-            disable(hits[i].obj,!connected || (!busy && !ready));
+            disable(hits[i].obj,!connected || busy || (fault[0] && !state_flag("$.motor_diagnostics.magnet_active")));
         } else if(hits[i].action==A_MOTOR_RUN || !strcmp(hits[i].id,"direction"))
             disable(hits[i].obj,hits[i].action==A_MOTOR_RUN && hits[i].value==5 ? !connected : !motor_held && !ready);
     }

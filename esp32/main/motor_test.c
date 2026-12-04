@@ -35,9 +35,9 @@ uint32_t IRAM_ATTR scb_test_speed(const ScbTestPlan *p, uint32_t done, uint32_t 
     uint32_t cap=p->maximum*p->maximum;
     return isqrt32(v2>cap ? cap : (uint32_t)v2);
 }
-bool IRAM_ATTR scb_test_stop(ScbTestMotor *m) {
+static bool IRAM_ATTR disable_outputs(ScbTestMotor *m,bool release) {
     bool ok=m->write(m->ctx,m->enable,true);
-    ok=m->write(m->ctx,m->magnet,false)&&ok;
+    if(release) ok=m->write(m->ctx,m->magnet,false)&&ok;
     for (unsigned i=0;i<2;++i) {
         ok=m->write(m->ctx,m->step[i],false)&&ok;
         m->state.busy[i]=false; m->state.speed[i]=0;
@@ -46,6 +46,8 @@ bool IRAM_ATTR scb_test_stop(ScbTestMotor *m) {
     if (!ok) m->state.failed=true;
     return ok;
 }
+bool IRAM_ATTR scb_test_stop(ScbTestMotor *m) { return disable_outputs(m,true); }
+bool scb_test_finish(ScbTestMotor *m) { return disable_outputs(m,false); }
 bool scb_test_start(ScbTestMotor *m, const ScbTestPlan *p) {
     if (!scb_test_valid(p) || (m->state.enabled && !(m->plan.coordinated && p->coordinated)) ||
         m->state.busy[0] || m->state.busy[1]) return false;

@@ -240,7 +240,7 @@ void app_main(void) {
     (void)scb_motor_timer_init();
     ScbIo io = {.write = write_pin, .read = read_pin,
         .show_leds = show_leds, .emit = emit_frame, .stats = read_stats,
-        .test_start=scb_motor_timer_start,.test_stop=scb_motor_timer_stop,.test_state=scb_motor_timer_state};
+        .test_finish=scb_motor_timer_finish,.test_start=scb_motor_timer_start,.test_stop=scb_motor_timer_stop,.test_state=scb_motor_timer_state};
     if (!scb_core_init(&core, io, esp_timer_get_time())) {
         scb_core_fault(&core, "INIT");
         for (;;) vTaskDelay(pdMS_TO_TICKS(1000));

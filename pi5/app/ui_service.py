@@ -484,12 +484,19 @@ class UiCore:
         if cmd in {"motor_diag_stop", "motor_diag_exit"}:
             diagnostic.stop(self.link, exit_mode=cmd == "motor_diag_exit")
             return None
+        if cmd=="motor_diag_magnet" and request.get("on") is False:
+            diagnostic.set_magnet(False);return None
         if (self.session.active or self.session.paused or self.motion_job or self.session.motion_active
                 or self.stop_job or self.led_diagnostics.owned or self.fault):
             raise ValueError("Motor diagnostics require no game, motion, LED ownership or unresolved fault")
         if not self.link:
             raise ValueError("Connect the board first")
-        if cmd == "motor_diag_setup":
+        if cmd == "motor_diag_magnet":
+            if not diagnostic.owned:
+                diagnostic.simple_session=True
+                diagnostic.enter(self.link)
+            diagnostic.set_magnet(request.get("on"))
+        elif cmd == "motor_diag_setup":
             if self.job: raise ValueError('Wait for board I/O')
             diagnostic.simple_session=True
             if not diagnostic.owned: diagnostic.enter(self.link)

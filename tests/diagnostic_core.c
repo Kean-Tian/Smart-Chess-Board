@@ -11,12 +11,13 @@ static void emit(void *ctx,const char *s) {(void)ctx;strncat(output,s,sizeof(out
 static void delay(unsigned us) {(void)us;}
 static bool start(void *ctx,const ScbTestPlan *p) {(void)ctx;return scb_test_start(&motor,p);}
 static bool stop(void *ctx) {(void)ctx;return scb_test_stop(&motor);}
+static bool finish(void *ctx) {(void)ctx;return scb_test_finish(&motor);}
 static bool state(void *ctx,ScbTestState *s) {(void)ctx;*s=motor.state;return true;}
 static void command(ScbCore *c,const char *s,int64_t now) {scb_core_feed(c,s,strlen(s),now);}
 int main(void) {
  ScbCore c;
  motor=(ScbTestMotor){.write=write_pin,.delay=delay,.step={35,37},.dir={34,36},.enable=38,.magnet=33};
- ScbIo io={.write=write_pin,.read=read_pin,.show_leds=leds,.emit=emit,.test_start=start,.test_stop=stop,.test_state=state};
+ ScbIo io={.write=write_pin,.read=read_pin,.show_leds=leds,.emit=emit,.test_start=start,.test_stop=stop,.test_finish=finish,.test_state=state};
  assert(scb_core_init(&c,io,100));
  command(&c,"PING\nARM\nMTEST_BUDGET 30000\nMTEST_RETURN 100 -50 6000 10000 4800 0 CONFIRM16\n",1000);
  assert(c.moving&&motor.plan.coordinated);assert(!levels[33]);
@@ -37,12 +38,35 @@ int main(void) {
   assert(c.magnet&&levels[33]&&!c.fault[0]);
  }
  command(&c,"MOTOR_TEST 100 0 3000 10000 4800 0 CONFIRM16\n",20002000);
- assert(!c.moving&&c.magnet); /* Manual latch cannot accidentally start motors. */
+ assert(c.moving&&c.magnet); /* Explicit Motor Test can run with the manual latch. */
  command(&c,"STOP\n",20003000);assert(!c.magnet&&!c.diagnostic_magnet_latched&&!levels[33]);
  command(&c,"PING\n",20004000);assert(!c.magnet); /* OFF stays OFF. */
  command(&c,"ARM\nMTEST_MAGNET_ON\n",20005000);
  scb_core_tick(&c,22004000);assert(!strcmp(c.fault,"LINK_TIMEOUT")&&!levels[33]);
  assert(!c.diagnostic_magnet_latched&&levels[38]);
+ /* Independent OFF/ON during a diagnostic must not cancel or restart pulses. */
+ assert(scb_core_init(&c,io,100));
+ command(&c,"PING\nARM\nMOTOR_TEST 100 0 3000 10000 4800 0 CONFIRM16\n",1000);
+ scb_test_alarm(&motor,0);assert(motor.state.issued[0]==1);
+ command(&c,"MTEST_MAGNET ON\n",2000);assert(c.moving&&levels[33]);
+ command(&c,"MTEST_MAGNET OFF\n",3000);assert(c.moving&&!levels[33]&&!levels[38]);
+ command(&c,"MTEST_MAGNET ON\n",4000);assert(c.moving&&levels[33]);
+ while(motor.state.busy[0]) scb_test_alarm(&motor,0);
+ scb_core_tick(&c,5000);assert(!c.moving&&levels[38]&&levels[33]);
+ assert(motor.state.issued[0]==100);
+ command(&c,"MTEST_MAGNET OFF\n",6000);assert(!levels[33]&&!c.armed);
+ command(&c,"ARM\nMTEST_MAGNET ON\nMOTOR_TEST 100 0 3000 10000 4800 0 CONFIRM16\n",7000);
+ assert(c.moving&&levels[33]);
+ command(&c,"STOP\n",8000);assert(levels[38]&&!levels[33]&&!levels[35]&&!levels[37]);
+ /* Motion timeout and travel-limit fault use the identical immediate output shutdown. */
+ command(&c,"PING\nARM\nMTEST_MAGNET ON\nMOTOR_TEST 100 0 3000 10000 4800 0 CONFIRM16\n",9000);
+ for(int64_t t=1009000;t<30009000;t+=1000000) command(&c,"PING\n",t);
+ scb_core_tick(&c,30009000);assert(!strcmp(c.fault,"MOTION_TIMEOUT"));
+ assert(levels[38]&&!levels[33]&&!levels[35]&&!levels[37]);
+ assert(scb_core_init(&c,io,100));
+ command(&c,"PING\nARM\nMTEST_MAGNET ON\nMOTOR_TEST 100 0 3000 10000 4800 0 CONFIRM16\n",1000);
+ scb_core_fault(&c,"LIMIT");assert(levels[38]&&!levels[33]&&!levels[35]&&!levels[37]);
+ command(&c,"MTEST_MAGNET ON\n",2000);assert(!levels[33]);
  /* Original non-diagnostic ON still retains its 5-second safety limit. */
  assert(scb_core_init(&c,io,100));
  command(&c,"PING\nARM\nMAGNET ON\n",1000);

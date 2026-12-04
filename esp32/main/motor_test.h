@@ -20,6 +20,7 @@ typedef struct {
 bool scb_test_valid(const ScbTestPlan *);
 uint32_t scb_test_speed(const ScbTestPlan *, uint32_t done, uint32_t remaining);
 bool scb_test_stop(ScbTestMotor *);
+bool scb_test_finish(ScbTestMotor *);
 bool scb_test_start(ScbTestMotor *, const ScbTestPlan *);
 /* Caller serializes task/ISR access. One alarm emits one 2 us pulse. */
 uint32_t scb_test_alarm(ScbTestMotor *, unsigned axis);

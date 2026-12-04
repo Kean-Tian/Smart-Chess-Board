@@ -29,6 +29,7 @@ class MotorDiagnostics:
         self.run_kind=''
         self.directional_active=False
         self.magnet_active=False
+        self.magnet_job=None
         self.run_max_sps=10000
         self.current_action=''
         self.simple_session=False
@@ -47,8 +48,39 @@ class MotorDiagnostics:
 
     # 读取 MCU 状态，确认输出已停止。
     @staticmethod
+    def diagnostic_idle(link):
+        safe=values(link.request('STATUS',timeout=.6))
+        if safe.get('fault')!='NONE' or safe.get('moving')!='0':
+            raise ValueError('Diagnostic motors are not idle or a fault is active')
+        if safe.get('magnet')=='1' and safe.get('manual_magnet')=='1':
+            return safe
+        if any(safe.get(k)!='0' for k in ('armed','magnet')):
+            raise ValueError('Diagnostic outputs are not safely idle')
+        return safe
+
+    def set_magnet(self, on):
+        if not isinstance(on,bool): raise ValueError('Magnet state must be ON or OFF')
+        if self.link is None: raise ValueError('Connect the board first')
+        if on and self.phase=='running' and self.run_kind=='home':
+            raise ValueError('Home keeps the electromagnet OFF')
+        if on and (not self.owned or self.closing or self.stop_job or self.phase in ('stopping','error')):
+            raise ValueError('Motor Test is stopping or a fault must be cleared')
+        if self.magnet_job and not self.magnet_job[1].done(): return
+        epoch=self.epoch;link=self.link
+        def execute():
+            if epoch!=self.epoch: return None
+            if on:
+                row=values(link.request('STATUS',timeout=.6))
+                if row.get('fault')!='NONE': raise ValueError('Clear the active fault before ON')
+                if row.get('armed')!='1': link.request('ARM',timeout=.6)
+                if epoch!=self.epoch: return None
+            link.request('MTEST_MAGNET '+('ON' if on else 'OFF'),timeout=.6)
+            return on
+        self.magnet_job=(epoch,self.io.submit(execute))
+
+    @staticmethod
     def inspect(link):
-        safe = stopped_status(link)
+        safe = MotorDiagnostics.diagnostic_idle(link)
         frame = link.request('MOTOR_STATUS', timeout=.6)
         status = values(frame)
         if (frame.kind != 'STATUS' or status.get('required') != '127' or
@@ -185,7 +217,7 @@ class MotorDiagnostics:
         self.run_max_sps=profile[1] if kind=='motor' else 10000
         def execute():
             try:
-                stopped_status(link)
+                self.diagnostic_idle(link)
                 controller=link.request('MTEST_STATUS',timeout=.6)
                 if controller.kind!='STATUS' or any(values(controller).get(k)!='0' for k in ('enabled','busy','failed')):
                     raise ValueError('Diagnostic outputs not safely disabled')
@@ -222,7 +254,7 @@ class MotorDiagnostics:
                             break
                         if until is not None and time.monotonic()>=until: raise TimeoutError('Magnet OFF not verified')
                     result=dict(completed=True,operation='magnet',response='OFF reported; pickup/release not verified')
-                stopped_status(link)
+                self.diagnostic_idle(link)
                 if cancelled.is_set(): raise ValueError('Diagnostic stopped')
                 final=link.request('MTEST_STATUS',timeout=.6)
                 if final.kind!='STATUS' or any(values(final).get(k)!='0' for k in ('enabled','busy','failed')):
@@ -420,6 +452,16 @@ class MotorDiagnostics:
 
     # 收取任务结果，更新当前状态。
     def update(self, link):
+        if self.magnet_job and self.magnet_job[1].done():
+            epoch,job=self.magnet_job;self.magnet_job=None
+            try:
+                result=job.result()
+                if epoch==self.epoch and result is not None:
+                    self.magnet_active=result
+                    if result: self.safe_acknowledged=False
+            except Exception as exc:
+                if epoch==self.epoch:
+                    self.home.invalidate();self.blocked_reason=str(exc);self.stop(link)
         if self.hold_until and time.monotonic()>=self.hold_until:
             self.stop(link)
         if self.run_future and self.run_future.done():
@@ -428,6 +470,7 @@ class MotorDiagnostics:
                 result=job.result()
                 if self.run_epoch==self.epoch and not self.closing:
                     self.last_run=result; self.progress=result.get('rows',{})
+                    if self.run_kind=='home': self.magnet_active=False
                     self.hold_until=0.
                     self.phase='idle';self.holding=result.get('holding',False);self.safe_acknowledged=not self.holding
                     if self.motion:
@@ -495,7 +538,7 @@ class MotorDiagnostics:
 
     # 把当前状态交给界面。
     def state(self):
-        return dict(magnet_active=self.magnet_active, magnet_busy=self.phase=='running' and self.run_kind in ('magnet','magnet_latch'), home_valid=self.home.reference is not None, homing_status=self.home.status, homing_duration=self.home.duration, owned=self.owned, closing=self.closing, phase=self.phase,
+        return dict(magnet_active=self.magnet_active, magnet_busy=self.magnet_job is not None or (self.phase=='running' and self.run_kind in ('magnet','magnet_latch')), home_valid=self.home.reference is not None, homing_status=self.home.status, homing_duration=self.home.duration, owned=self.owned, closing=self.closing, phase=self.phase,
                     authorized=self.authorized, actuation_ready=False,
                     confirmation_available=self.owned and self.authorized and self.phase=='idle' and self.status.get('test')=='1' and not self.closing and not self.run_future and not self.job,
                     progress=self.progress, last_run=self.last_run,

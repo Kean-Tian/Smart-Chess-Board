@@ -22,6 +22,7 @@ typedef struct {
     bool (*stats)(void *, ScbPlatformStats *); /* Optional, platform measurements. */
     bool (*test_start)(void *, const ScbTestPlan *);
     bool (*test_stop)(void *);
+    bool (*test_finish)(void *); /* Normal diagnostic completion: disable motors only. */
     bool (*test_state)(void *, ScbTestState *);
 } ScbIo;
 

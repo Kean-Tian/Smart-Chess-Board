@@ -56,12 +56,12 @@ static bool IRAM_ATTR alarm_cb(gptimer_handle_t timer,const gptimer_alarm_event_
     portEXIT_CRITICAL_ISR(&lock);
     return false;
 }
-bool scb_motor_timer_stop(void *ctx) {
+static bool stop_timers(void *ctx,bool release) {
     (void)ctx;
     if (!ready) return true; /* No timer can have started after failed init. */
     portENTER_CRITICAL(&lock);
     accepting=false;
-    bool ok=scb_test_stop(&motor); /* EN HIGH precedes timer cancellation. */
+    bool ok=release ? scb_test_stop(&motor) : scb_test_finish(&motor); /* EN HIGH precedes timer cancellation. */
     portEXIT_CRITICAL(&lock);
     for(unsigned i=0;i<2;++i) {
         esp_err_t e=gptimer_stop(timers[i]);
@@ -69,6 +69,8 @@ bool scb_motor_timer_stop(void *ctx) {
     }
     return ok;
 }
+bool scb_motor_timer_stop(void *ctx) { return stop_timers(ctx,true); }
+bool scb_motor_timer_finish(void *ctx) { return stop_timers(ctx,false); }
 bool scb_motor_timer_state(void *ctx,ScbTestState *out) {
     (void)ctx;
     if (!ready) return false;
