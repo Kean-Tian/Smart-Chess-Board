@@ -1,5 +1,17 @@
-// 处理页面、按钮和后台显示。
-/* Native Pi UI: real players, local service events, physical games and saved review. */
+// 屏幕程序的所有页面和按钮：首页、开局设置、棋手档案、对局、历史、回放、
+// 指导、LED / 电机诊断等。
+//
+// ① 画页面：scb_ui_show() 清空屏幕，按当前页面（UiScreen）重新搭控件。
+// ② 按钮被点：click() 根据按钮的动作编号（A_*）用 command() 拼一条 JSON 命令，
+//    交给 ui_bridge 排队发给后台。排队成功不等于后台执行成功，结果要看后台回来的 state。
+// ③ 改屏幕：main.c 每圈调用 scb_ui_tick()，它先收后台消息，再按这次哪些内容变了
+//    决定是否换页（如对局开始 → 对局页，对局结束 → 历史页），
+//    并通过 refresh_live() 刷新时钟、棋盘、提示等实时内容（最多每 200 ms 一次）。
+// ④ 几个开关请求（设置页 LED、开局会话、电机测试页）每 500 ms 重发一次，直到后台
+//    state 里确认为止，防止后台晚启动或断线重连后两边状态对不上。
+// ⑤ 棋手档案直接读写本地 SQLite（player_store.c），不经过后台。
+//
+// 真正的棋局状态都在后台（ui_game.py）；这里只负责显示和把用户操作转成命令。
 #include "scb_ui.h"
 #include "player_store.h"
 #include "ui_bridge.h"
@@ -55,7 +67,7 @@ static const char *mode_codes[] = {"pvp", "pvc", "coach"};
 static const char *mode_titles[] = {"Two players", "Vs computer", "With coaching"};
 static UiBridge bridge;
 static struct {
-    /* 界面中的临时选择；真正的对局状态由 Python 后台确认。 */
+    // 界面中的临时选择；真正的对局状态由 Python 后台确认。
     int mode, human, minutes, pick_side, port_index, history_offset, review_return;
     ScbPlayer white, black;
     bool verified, show_hint, ending, review_pending, reconnecting, guidance[2], human_guidance, automated_movement;
@@ -129,7 +141,7 @@ static const lv_font_t *font(int size) {
 // 取得当前页面。
 static lv_obj_t *root(void) { return lv_screen_active(); }
 static lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t fill, int radius) {
-    /* 卡片的公共样式；坐标相对于 parent，而不是始终相对于屏幕。 */
+    // 卡片的公共样式；坐标相对于 parent，而不是始终相对于屏幕。
     lv_obj_t *o = lv_obj_create(parent);
     lv_obj_remove_style_all(o);
     lv_obj_set_pos(o, x, y);
@@ -141,7 +153,7 @@ static lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h, uint32_t fill
     return o;
 }
 static lv_obj_t *text(lv_obj_t *parent, const char *value, int x, int y, int w, int size, uint32_t color) {
-    /* 创建文字控件，统一字体、颜色和自动换行。 */
+    // 创建文字控件，统一字体、颜色和自动换行。
     lv_obj_t *o = lv_label_create(parent);
     lv_obj_set_pos(o, x, y);
     lv_obj_set_width(o, w);
@@ -162,7 +174,7 @@ static void click(lv_event_t *event);
 static void editor_event(lv_event_t *event);
 static lv_obj_t *button(lv_obj_t *parent, const char *title, int x, int y, int w, int h,
                         bool primary, const char *id, Action action, int64_t value, const char *target) {
-    /* 创建按钮并绑定动作；真正点击后统一进入 click()。 */
+    // 创建按钮并绑定动作；真正点击后统一进入 click()。
     lv_obj_t *b = lv_button_create(parent);
     lv_obj_remove_style_all(b);
     lv_obj_set_pos(b, x, y);
@@ -204,7 +216,7 @@ static bool reload_players(void) {
     return data_ok;
 }
 static void shell(const char *title, const char *subtitle) {
-    /* 清理上一页控件并建立公共页头；后台的游戏状态不在这里删除。 */
+    // 清理上一页控件并建立公共页头；后台的游戏状态不在这里删除。
     lv_obj_clean(root());
     hit_count = 0;
     name_input = form_error = NULL;
@@ -229,7 +241,7 @@ static void shell(const char *title, const char *subtitle) {
     lv_obj_remove_flag(root(), LV_OBJ_FLAG_SCROLLABLE);
     button(root(), "Quit Game", 32, 16, 240, 56, false, "quit-game", A_QUIT, 0, "desktop");
     if(current != UI_HOME) {
-        /* 回放可能从不同页面进入，返回时使用记住的来源。 */
+        // 回放可能从不同页面进入，返回时使用记住的来源。
         UiScreen back = current == UI_PLAYER_EDITOR ? UI_PROFILES :
             current == UI_CUSTOM_EDITOR ? UI_SETUP :
             current == UI_POSITION_PRESETS || current == UI_FEN_IMPORT ? UI_CUSTOM_EDITOR :
@@ -256,7 +268,7 @@ static void feature(const char *title, const char *description, const char *symb
     if(description[0]) text(b, description, 24, 158, 272, 20, primary ? 0xDCDDD4 : MUTED);
 }
 static void home(void) {
-    /* 主菜单四个入口，加上实际选中的玩家和当前游戏状态。 */
+    // 主菜单四个入口，加上实际选中的玩家和当前游戏状态。
     reload_players();
     shell("Smart Chess Board", "Play, manage players and review your recorded games.");
     feature("New game", "Two players, computer\nor AI coaching", LV_SYMBOL_PLAY, 32, 280, "new-game", UI_SETUP, true);
@@ -272,7 +284,7 @@ static void home(void) {
     continue_button = button(root(), "Open current game", 32, 1120, 656, 88, false, "continue-game", A_NAV, UI_GAME, "game");
 }
 static void setup(void) {
-    /* 读取玩家并显示模式、执棋颜色和时间；此时还没有正式开局。 */
+    // 读取玩家并显示模式、执棋颜色和时间；此时还没有正式开局。
     reload_players();
     if(config.white.id) player_store_get(&store, config.white.id, &config.white);
     if(config.black.id) player_store_get(&store, config.black.id, &config.black);
@@ -346,7 +358,7 @@ static void setup(void) {
     button(root(), "Set up the board  " LV_SYMBOL_RIGHT, 32, 1128, 656, 96, true, "prepare", A_PREPARE, 0, "board-setup");
 }
 static void profiles(void) {
-    /* 每次从数据库读取玩家；没有记录时显示空状态，不填入示例。 */
+    // 每次从数据库读取玩家；没有记录时显示空状态，不填入示例。
     reload_players();
     shell("Players", "Create and manage your saved player profiles.");
     char count[64];
@@ -386,7 +398,7 @@ static void profiles(void) {
     disable(button(root(), "Use selected player", 32, 1112, 656, 88, true, "use-player", A_USE_PLAYER, 0, "setup"), !data_ok || !selected.id);
 }
 static void player_editor(void) {
-    /* 新建和改名共用输入页，将屏幕键盘绑定到名字输入框。 */
+    // 新建和改名共用输入页，将屏幕键盘绑定到名字输入框。
     shell(editing_id ? "Rename player" : "Create player", "Save a player name to your local database.");
     text(root(), "PLAYER NAME", 32, 272, 656, 20, MUTED);
     name_input = lv_textarea_create(root());
@@ -414,7 +426,7 @@ static void player_editor(void) {
     button(root(), "Cancel", 368, 1140, 320, 88, false, "cancel-editor", A_CANCEL, 0, "profiles");
 }
 static void history(void) {
-    /* 显示后台查询出的真实对局；点击卡片后请求这局的回放。 */
+    // 显示后台查询出的真实对局；点击卡片后请求这局的回放。
     shell("Game history", "Real recorded games, including unfinished sessions.");
     int64_t total = ui_json_int(&bridge, bridge.history, "$.total", -1);
     int64_t offset = ui_json_int(&bridge, bridge.history, "$.offset", config.history_offset);
@@ -459,7 +471,7 @@ static void dropdown_event(lv_event_t *event) {
     if(o == port_dropdown) config.port_index = (int)lv_dropdown_get_selected(o);
 }
 static void draw_position(int x, int y, int size, const char *fen) {
-    /* 按 FEN 绘制棋子，用于开局目标图和历史回放。 */
+    // 按 FEN 绘制棋子，用于开局目标图和历史回放。
     char pieces[64];
     memset(pieces, '.', sizeof(pieces));
     if(fen) {
@@ -476,7 +488,7 @@ static void draw_position(int x, int y, int size, const char *fen) {
         text(root(), rank, x-24, y+r*cell+cell/2-12, 20, 20, MUTED);
         for(int c = 0; c < 8; ++c) {
             int square = diagnostic_square(r, c);
-            int index = (7-square/8)*8+square%8; /* 所有棋盘共用传感器页方向；FEN 存储不变。 */
+            int index = (7-square/8)*8+square%8;  // 所有棋盘共用传感器页方向；FEN 存储不变。
             if(current == UI_BOARD_SETUP && pieces[index]!='.') setup_expected |= UINT64_C(1)<<square;
             lv_obj_t *tile = box(root(), x+c*cell, y+r*cell, cell, cell, ((square/8+square%8)&1) ? 0xA49B85 : 0xE9E3D5, 0);
             piece_images[index] = lv_image_create(tile);
@@ -497,7 +509,7 @@ static void draw_position(int x, int y, int size, const char *fen) {
     }
 }
 static void board_setup(void) {
-    /* 图中是目标摆放，不是传感器实况；检查占用后还需人工确认棋种。 */
+    // 图中是目标摆放，不是传感器实况；检查占用后还需人工确认棋种。
     config.reconnecting = state_flag("$.active");
     shell(config.reconnecting ? "Board connection" : "Set up the board",
           config.reconnecting ? "Reconnect and restore the last accepted position." :
@@ -506,7 +518,7 @@ static void board_setup(void) {
     button(root(), "Pieces / differences", 368, 860, 320, 48, false, "required-pieces", A_NAV, UI_REQUIRED_PIECES, "required-pieces");
     if(position.custom && !config.reconnecting)
         text(root(), "White: white piece\nPurple: black | Red: remove", 32, 858, 320, 20, MUTED);
-    /* 此处是开局连接，独立 Board test 页复用同一个后台连接。 */
+    // 此处是开局连接，独立 Board test 页复用同一个后台连接。
     port_dropdown = lv_dropdown_create(root());
     lv_obj_set_pos(port_dropdown, 32, 300);
     lv_obj_set_size(port_dropdown, 432, 64);
@@ -521,7 +533,7 @@ static void board_setup(void) {
     draw_position(144, 390, 432, saved_position ? fen : position.custom ? position.fen : "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR");
     for(int row=0;row<8;++row) for(int col=0;col<8;++col) {
         int square=diagnostic_square(row, col);
-        /* 在棋子上方绘制透明边框，避免图片遮住红框。 */
+        // 在棋子上方绘制透明边框，避免图片遮住红框。
         setup_tiles[square]=box(root(),144+col*54,390+row*54,54,54,PAPER,0);
         lv_obj_set_style_bg_opa(setup_tiles[square],LV_OPA_TRANSP,0);
         lv_obj_remove_flag(setup_tiles[square],LV_OBJ_FLAG_CLICKABLE);
@@ -530,7 +542,7 @@ static void board_setup(void) {
     lv_obj_set_height(status_label, 60);
     lv_label_set_long_mode(status_label, LV_LABEL_LONG_DOT);
     if(config.reconnecting) {
-        /* 对局断线时复用连接入口；不会创建新对局或重置当前棋局。 */
+        // 对局断线时复用连接入口；不会创建新对局或重置当前棋局。
         button(root(), "Return to game", 32, 988, 656, 72, true, "return-game", A_NAV, UI_GAME, "game");
         return;
     }
@@ -540,7 +552,7 @@ static void board_setup(void) {
     start_button = button(root(), "Start game", 32, 1160, 656, 64, true, "start-game", A_START, 0, "game");
 }
 static void active_game(void) {
-    /* 先创建时钟和状态控件，后续由 refresh_live() 更新内容。 */
+    // 先创建时钟和状态控件，后续由 refresh_live() 更新内容。
     shell("Current game", "Live turns, clocks and accepted physical moves.");
     for(int i = 0; i < 2; ++i) {
         lv_obj_t *card = box(root(), 32+i*336, 266, 320, 180, PAPER, 24);
@@ -555,7 +567,7 @@ static void active_game(void) {
     last_move_label = text(last, "No moves yet", 286, 28, 346, 28, INK);
     lv_obj_t *info = box(root(), 32, 590, 656, 310, PAPER, 24);
     text(info, "GAME STATUS / MOVE FEEDBACK", 24, 20, 608, 20, MUTED);
-    /* 多个错误格子可上下滚动查看，不能用省略号截掉恢复指引。 */
+    // 多个错误格子可上下滚动查看，不能用省略号截掉恢复指引。
     char mode[16];
     ui_json_text(&bridge, bridge.state, "$.mode", mode, sizeof(mode));
     lv_obj_t *feedback = box(info, 24, 76, 608, !strcmp(mode, "pvc") ? 100 : 160, PAPER, 0);
@@ -622,10 +634,10 @@ static void active_game(void) {
     disable(button(root(), "Board connection", 368, 1140, 320, 80, false, "game-connection", A_NAV, UI_BOARD_SETUP, "board-setup"),
             !state_flag("$.active"));
 }
-/* 将屏幕格子反算为原始棋盘坐标；旋转只改变显示，不修改传感器数据。 */
+// 将屏幕格子反算为原始棋盘坐标；旋转只改变显示，不修改传感器数据。
 static int diagnostic_square(int row, int column) {
-    /* 后台已将 MCU 上起编号换成标准棋局坐标；所有页面左下角为 a1。
-     * 传感器 O 的实物屏幕位置不变，只改编号及棋子赋值。 */
+    // 后台已将 MCU 上起编号换成标准棋局坐标；所有页面左下角为 a1。
+    // 传感器 O 的实物屏幕位置不变，只改编号及棋子赋值。
     return (7-row)*8+column;
 }
 // 创建串口选择和连接按钮。
@@ -641,7 +653,7 @@ static void board_connector(int y) {
     lv_obj_set_style_text_font(connection_button, font(24), 0);
 }
 static void diagnostics(void) {
-    /* 固定实物显示方向：横轴 a-h、纵轴从下到上 1-8。 */
+    // 固定实物显示方向：横轴 a-h、纵轴从下到上 1-8。
     shell("Board / Sensor Test", "Live occupancy only / piece types are not detected.");
     board_connector(270);
     text(root(), "O occupied / blank empty / ? unknown", 32, 358, 432, 20, MUTED);
@@ -757,7 +769,7 @@ static void instructions(void) {
     text(root(), "Hall sensors check occupancy; confirm the actual piece yourself.", 32, 1200, 656, 20, MUTED);
 }
 static void review(void) {
-    /* 显示已保存的局面，Previous/Next 只改变查看的步数。 */
+    // 显示已保存的局面，Previous/Next 只改变查看的步数。
     shell("Review game", "Saved positions / the physical board is not moved.");
     char fen[128], names[120], white[40], black[40];
     bool loaded = ui_json_text(&bridge, bridge.review, "$.fen", fen, sizeof(fen)) &&
@@ -786,7 +798,7 @@ static void review(void) {
     disable(review_next, !loaded || config.review_ply >= config.review_total || config.review_pending);
 }
 static void move_editor(void) {
-    /* 传感器走法不明确时输入 UCI；后台仍会检查合法性与实际占用。 */
+    // 传感器走法不明确时输入 UCI；后台仍会检查合法性与实际占用。
     shell("Confirm move", "Use this for an ambiguous or special physical move.");
     text(root(), "UCI MOVE / FOR EXAMPLE e2e4", 32, 272, 656, 20, MUTED);
     name_input = lv_textarea_create(root());
@@ -822,7 +834,7 @@ static void delete_dialog(void) {
     button(dialog, "Cancel", 328, 326, 296, 88, false, "cancel-delete", A_CANCEL, 0, "profiles");
 }
 static void save_player(void) {
-    /* 两个表单共用保存入口：走法发给后台，玩家写入 SQLite。 */
+    // 两个表单共用保存入口：走法发给后台，玩家写入 SQLite。
     if(current == UI_MOVE_EDITOR && name_input) {
         const char *move = lv_textarea_get_text(name_input);
         size_t n = strlen(move);
@@ -875,13 +887,14 @@ static void button_value(lv_obj_t *button_object, const char *value) {
     if(button_object) label_value(lv_obj_get_child(button_object, 0), value);
 }
 static bool command(const char *format, ...) {
-    /* 把用户操作排入本机通信队列；发送成功不等于后台执行成功。 */
+    // 把用户操作排入本机通信队列；发送成功不等于后台执行成功。
     char request[1024];
     va_list arguments;
     va_start(arguments, format);
     int n = vsnprintf(request, sizeof(request), format, arguments);
     va_end(arguments);
     local_notice[0] = '\0';
+    // 拼好的 JSON 交给 ui_bridge 排队；失败就在状态栏显示原因
     if(n < 0 || (size_t)n >= sizeof(request) || !ui_bridge_send(&bridge, "%s", request)) {
         snprintf(local_notice, sizeof(local_notice), "%s", bridge.error[0] ? bridge.error : "Game service unavailable.");
         label_value(status_label, local_notice);
@@ -904,7 +917,8 @@ static void end_dialog(void) {
     button(dialog, "Cancel", 32, 600, 592, 88, false, "cancel-end", A_CANCEL, 0, NULL);
 }
 static void refresh_live(void) {
-    /* 根据后台状态更新文字和按钮，避免每次更新都重建整个页面。 */
+    // 根据后台状态更新文字和按钮，避免每次更新都重建整个页面。
+    // 显示的内容全部来自后台推来的最新状态（bridge.state），屏幕自己不保存游戏状态
     bool online = service_online(), active = state_flag("$.active"), paused = state_flag("$.paused");
     bool known = state_flag("$.board_known"), board_connected = state_flag("$.board_connected");
     char message[8192], error[512], value[256], mode[16];
@@ -936,7 +950,7 @@ static void refresh_live(void) {
         snprintf(message,sizeof(message),"%s",storage_error[0] ? storage_error:position.message);
     }
     if(current == UI_BOARD_SETUP) {
-        /* 新鲜占用匹配且人工确认后才启用 Start，后台还会再次检查。 */
+        // 新鲜占用匹配且人工确认后才启用 Start，后台还会再次检查。
         if(position.custom && online && !local_notice[0] && !error[0]) {
             char reason[160];
             if(ui_json_text(&bridge,bridge.state,"$.setup_leds.blocked_reason",reason,sizeof(reason)) && reason[0]) {
@@ -999,7 +1013,7 @@ static void refresh_live(void) {
         }
         char correction[6400];
         if(online && active && ui_json_text(&bridge, bridge.state, "$.board_correction.text", correction, sizeof(correction)) && correction[0]) {
-            /* 保留原错误原因，把具体缺少/多出的格子放在其后；不改变恢复门槛。 */
+            // 保留原错误原因，把具体缺少/多出的格子放在其后；不改变恢复门槛。
             size_t used = strlen(message);
             snprintf(message+used, sizeof(message)-used, "\n%s", correction);
         }
@@ -1204,12 +1218,12 @@ static void refresh_live(void) {
     label_value(status_label, message);
 }
 static void click(lv_event_t *event) {
-    /* 按绑定的 Action 分发点击；改设置、切页面或向后台发请求。 */
-    Hit hit = *(Hit *)lv_event_get_user_data(event);
-    if(lv_obj_has_state(hit.obj, LV_STATE_DISABLED)) return;
+    // 按绑定的 Action 分发点击；改设置、切页面或向后台发请求。
+    Hit hit = *(Hit *)lv_event_get_user_data(event);  // 每个按钮创建时都绑定了 action 和参数
+    if(lv_obj_has_state(hit.obj, LV_STATE_DISABLED)) return;  // 灰掉的按钮不响应
     switch(hit.action) {
         case A_NONE: break;
-        /* 交给主循环正常退出，继续执行窗口、数据库及后台清理。 */
+        // 交给主循环正常退出，继续执行窗口、数据库及后台清理。
         case A_QUIT: quit_requested = true; break;
         case A_NAV:
             if(!strcmp(hit.id, "new-game")) config.automated_movement = false;
@@ -1293,8 +1307,10 @@ static void click(lv_event_t *event) {
         case A_CHECK: config.verified = false; command("{\"cmd\":\"check\"}"); break;
         case A_VERIFIED: config.verified = !config.verified; refresh_live(); break;
         // 后台确认通过，才开始游戏。
+        // 开始对局：只发请求，能不能开始由后台检查棋盘后决定
         case A_START: position.starting = command("{\"cmd\":\"start\",\"verified\":%s}", config.verified ? "true" : "false"); break;
         // 让后台暂停时钟和运动。
+        // 暂停 / 继续：按后台当前状态决定发哪个命令
         case A_PAUSE: command(state_flag("$.paused") ? "{\"cmd\":\"resume\"}" : "{\"cmd\":\"pause\"}"); break;
         case A_END: end_dialog(); break;
         case A_CONFIRM_END: {
@@ -1428,6 +1444,7 @@ static void click(lv_event_t *event) {
             disable(review_previous, true); disable(review_next, true); break;
     }
 }
+// 判断某个页面是否属于“准备新局”的流程。
 static bool new_game_screen(UiScreen screen) {
     return screen == UI_SETUP || (screen == UI_BOARD_SETUP && !config.reconnecting) ||
            screen == UI_CUSTOM_EDITOR || screen == UI_POSITION_PRESETS || screen == UI_FEN_IMPORT ||
@@ -1435,7 +1452,7 @@ static bool new_game_screen(UiScreen screen) {
            ((screen == UI_PROFILES || screen == UI_PLAYER_EDITOR) && config.pick_side >= 0);
 }
 void scb_ui_show(UiScreen screen) {
-    /* 页面编号相当于路由，决定调用哪个页面创建函数。 */
+    // 页面编号相当于路由，决定调用哪个页面创建函数。
     if(screen == UI_MOTOR_TEST && current != screen &&
        (state_flag("$.active") || state_flag("$.paused") || state_flag("$.setup_session") || new_game_screen(current))) return;
     if(current==UI_MOTOR_TEST) scb_ui_release_jog();
@@ -1453,10 +1470,9 @@ void scb_ui_show(UiScreen screen) {
         if(led_pending_screen < 0) command("{\"cmd\":\"led_diag_exit\"}");
         if(state_flag("$.led_diagnostics.owned") && strcmp(phase, "disconnected") && strcmp(phase, "error")) {
             led_pending_screen = (int)screen;
-            return; /* Keep this page until the final clear is acknowledged. */
+            return;  // 等后台确认灯已全部关闭，才离开这一页
         }
-        /* Disconnected/error mode has no sequence timer. Allow access to Sensor
-         * Test for reconnection; backend ownership still blocks gameplay. */
+        // 断线或出错时没有灯光序列在跑：允许直接离开（例如去 Sensor Test 重连）；能否开局仍由后台把关
     }
     if(current == UI_DIAGNOSTICS || screen == UI_DIAGNOSTICS)
         command("{\"cmd\":\"sensor_evidence\",\"enabled\":%s}", screen == UI_DIAGNOSTICS ? "true" : "false");
@@ -1465,8 +1481,7 @@ void scb_ui_show(UiScreen screen) {
     if(screen == UI_MOTOR_TEST && current != screen)
         command("{\"cmd\":\"motor_diag_setup\"}");
     bool entering_presets=screen==UI_POSITION_PRESETS && current!=screen;
-    /* Page visibility only: backend still gates on the prepared FEN, fresh
-     * occupancy, idle hardware and absence of a started/paused game. */
+    // 这里只控制摆棋提示灯的开关；后台仍会检查已准备的 FEN、新鲜的棋盘数据、硬件空闲、没有进行中或暂停的对局
     if(current == UI_BOARD_SETUP || screen == UI_BOARD_SETUP)
         command("{\"cmd\":\"setup_leds\",\"enabled\":%s}",
                 screen == UI_BOARD_SETUP && position.custom && !state_flag("$.active") ? "true" : "false");
@@ -1504,7 +1519,7 @@ void scb_ui_show(UiScreen screen) {
     lv_obj_update_layout(root());
 }
 void scb_ui_init(const char *path) {
-    /* 打开玩家库、初始化本机通信，再显示首页。 */
+    // 打开玩家库、初始化本机通信，再显示首页。
     page_offset = 0;
     quit_requested = false;
     led_color_choice = 0;
@@ -1551,10 +1566,9 @@ void scb_ui_submit(void) {
     else save_player();
 }
 void scb_ui_tick(void) {
-    /* 主循环反复调用：收后台消息，按结果跳转并更新实时显示。 */
+    // 主循环反复调用：收后台消息，按结果跳转并更新实时显示。
     last_changes = ui_bridge_poll(&bridge, lv_tick_get());
-    /* Page entry can precede service preparation or reconnection. Retry only
-     * visibility until the service acknowledges it; do not bypass its gates. */
+    // 进入页面可能早于后台准备好或重新连接：每 500 ms 重发一次开关请求，直到后台确认；不绕过后台的检查
     if(current==UI_BOARD_SETUP && service_online() && lv_tick_elaps(setup_led_sync_at)>=500) {
         bool desired=position.custom && !config.reconnecting && !state_flag("$.active");
         if(desired!=state_flag("$.setup_leds.page_enabled")) {

@@ -169,6 +169,7 @@ class Stockfish:
                 if remaining_ms < 1:
                     raise TimeoutError("Engine turn exceeded the 5-second response budget")
                 search_ms = min(movetime_ms, remaining_ms)
+                # 限时搜索，而且只许在合法走法里挑
                 self._send(f"go movetime {search_ms} searchmoves " + " ".join(legal))
                 result = self._until(lambda line: line.startswith("bestmove "),
                                      min(search_ms / 1000 + 0.5, deadline - time.monotonic()))
@@ -183,7 +184,7 @@ class Stockfish:
                     self.close()
                 raise
             move = result.split()[1]
-            if move not in legal:
+            if move not in legal:  # 引擎的答案也要在合法清单里
                 raise EngineError(f"Stockfish returned a move rejected by the rules layer: {move}")
             return move
 

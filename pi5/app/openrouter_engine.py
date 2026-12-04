@@ -197,6 +197,7 @@ def ask_coaching_hint(fen, legal_moves, api_key, model, timeout=120):
     if not isinstance(advice, dict):
         raise OpenRouterError("AI coach returned an invalid hint format; try again.")
     move, hint = advice.get("move"), advice.get("hint")
+    # AI 建议的走法必须在合法清单里
     if not isinstance(move, str) or move.strip().lower() not in legal:
         raise OpenRouterError("AI coach suggested a move outside the legal-move list.")
     if not isinstance(hint, str) or not hint.strip() or len(hint) > 1000:

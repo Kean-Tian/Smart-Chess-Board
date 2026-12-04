@@ -68,10 +68,10 @@ bool scb_rules_play_move(ScbRulesGame *game, const char *uci) {
     if (game == nullptr || uci == nullptr) return false;
     try {
         // 先让 libchess 检查，确认没问题后再更新棋盘。
-        const libchess::Move move = game->position.parse_move(uci);
+        const libchess::Move move = game->position.parse_move(uci);  // 不合法的走法在这里就会抛异常
         game->position.makemove(move);
         return true;
-    } catch (...) {
+    } catch (...) {  // 任何异常都当成“不合法”，不让异常穿过 C 接口
         return false;
     }
 }

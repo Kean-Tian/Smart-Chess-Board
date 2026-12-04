@@ -1,4 +1,9 @@
-// UI 与后台的消息缓存和接口。
+// 屏幕程序和后台之间的通信接口（实现在 ui_bridge.c）。
+//
+// UiBridge 保存：socket 连接状态、收发缓存，以及每种后台消息的最新一条
+// （state / history / review / position / presets）。
+// ui_bridge_poll() 返回下面的 SCB_BRIDGE_* 标志位组合，表示这一圈哪些消息更新了，
+// 调用方（scb_ui.c）据此决定刷新哪部分屏幕。
 #ifndef SCB_UI_BRIDGE_H
 #define SCB_UI_BRIDGE_H
 #include <stdbool.h>

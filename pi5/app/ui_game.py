@@ -1,5 +1,14 @@
 """Authoritative physical-game state for the native UI, independent of widgets."""
-# 管理棋局、时钟和走法检查。
+# 一局棋的真实状态（GameSession），和界面控件无关；屏幕切页、重连都不会丢。
+#
+# ① 开局：prepare() 选模式、棋手和时间；check() / start() 先核对实际棋盘再开始。
+# ② 走棋：on_board() 拿传感器读到的棋子占位图，和合法走法比对，判断走了哪一步；
+#    commit() 记录这一步并写数据库；摆错了由 board_correction() 提示怎么改回来。
+# ③ 时钟和流程：tick() / pause() / resume() / end()。
+# ④ 电脑走棋：Stockfish 在 scb-engine 线程里算（maybe_search() 开始，poll_search() 取结果）；
+#    提示和 AI 教练在 scb-ai-coach 线程里跑，都不卡住 ui_service 的主循环。
+# ⑤ 机械自动走子：begin_motion() / finish_motion() / cancel_motion()。
+# ⑥ state() 把以上内容整理成字典，由 ui_service 打包发给屏幕。
 from concurrent.futures import ThreadPoolExecutor
 import time
 
@@ -207,10 +216,11 @@ class GameSession:
         self.last_tick = now
         if self.active and not self.paused and self.minutes:
             side = 0 if self.game.fen().split()[1] == "w" else 1
-            self.clocks[side] = max(0.0, self.clocks[side] - elapsed)
+            self.clocks[side] = max(0.0, self.clocks[side] - elapsed)  # 按真实经过的时间扣当前一方的时间
             if not self.clocks[side]:
                 # Clock expiry is measured; do not invent a FIDE result without material adjudication.
                 self.pause("Time expired. End the game and record its result.")
+        # 2 秒没收到棋盘数据：暂停，防止用旧数据下棋
         if self.active and not self.paused and not self.fresh():
             self.pause("Board data is stale. Reconnect and restore the current position.")
         self.poll_search()
@@ -302,7 +312,7 @@ class GameSession:
         if self.game is None or self.active:
             raise ValueError("Prepare a new game first")
         self.verified = False
-        self.ready = self.fresh() and self.mask == occupancy(fen_board(self.initial_fen))
+        self.ready = self.fresh() and self.mask == occupancy(fen_board(self.initial_fen))  # 实际棋盘必须和开局局面一致
         self.message = ("Occupancy matches. Confirm the piece types and colors before starting."
                         if self.ready else "Starting occupancy does not match, or board data is unavailable.")
         return self.ready
@@ -317,6 +327,7 @@ class GameSession:
         status = self.game.status()
         result = ("0-1" if self.game.fen().split()[1] == "w" else "1-0") if status.startswith("Checkmate") else "1/2-1/2" if status and status != "Check." else "*"
         terminal = {"result": result, "reason": status} if result != "*" else {}
+        # 先建数据库记录，成功才开始计时
         self.game_id = self.store.start(self.white, self.black, self.mode, self.minutes, self.game.fen(), self.clock_values(), **terminal)
         self.result, self.reason = result, status
         self.verified = True
@@ -337,7 +348,7 @@ class GameSession:
             raise ValueError("Invalid 64-square occupancy")
         self.mask = mask
         self.board_at = self.now()
-        self.board_generation += 1
+        self.board_generation += 1  # 棋盘版本号 +1，用来判断搜索结果、提交是否过期
         if self.motion_active:
             self._reset_guidance()
             return  # 运动中的传感器变化只作实况，不作为玩家走法提交。
@@ -345,6 +356,7 @@ class GameSession:
             if self.ready and mask != occupancy(fen_board(self.initial_fen)):
                 self.ready = self.verified = False
             return
+        # 整盘和当前局面一致：清掉“摆错了 / 不明确”等状态
         if self.synchronized():
             if self.restore or self.legal_source:
                 self.feedback_command = "LED_CLEAR"
@@ -355,7 +367,7 @@ class GameSession:
             self.promotions = []
             if not self.paused:
                 self.message = "Board synchronized."
-        elif self.pending and not self.paused:
+        elif self.pending and not self.paused:  # 有等待中的走法：棋盘可能刚好摆完，再试一次提交
             self.commit(self.pending)
         self._observe_guidance()
         self.refresh_computer_feedback()
@@ -366,15 +378,15 @@ class GameSession:
             return
         if self.restore or self.ambiguous:
             return  # 阻止后续抬起事件覆盖尚未解决的错误提示。
-        if payload.startswith("MOVE "):
+        if payload.startswith("MOVE "):  # MCU 认出完整走法：尝试提交（仍要过三道门）
             self.commit(payload.split()[1])
-        elif payload.startswith("AMBIGUOUS"):
+        elif payload.startswith("AMBIGUOUS"):  # 看不懂的变化：要求人工确认
             self._cancel_guidance()
             self.ambiguous = True
             self.pending = None
             self.legal_source, self.legal_destinations = "", []
             self.message = "Ambiguous board change. Finish the move, or use Confirm move."
-        elif payload.startswith("LIFT"):
+        elif payload.startswith("LIFT"):  # 拿起：只更新提示，不改变局面
             parts = payload.split()
             source = parts[1] if len(parts) == 2 else ""
             if self.guidance:
@@ -447,6 +459,7 @@ class GameSession:
         removal = target if target in board else None
         if piece.lower() == "p" and source % 8 != target % 8 and removal is None:
             removal = target-8 if piece == "P" else target+8
+        # 把 0–63 编号转成格子名。
         def name(square):
             return f"{chr(97 + square % 8)}{square // 8 + 1}"
         if removal is not None:
@@ -534,9 +547,10 @@ class GameSession:
         guided=bool(self._computer_instruction or self.legal_source)
         computer_guided=bool(self._computer_instruction)
         self._reset_guidance()
+        # 第 1 道门：必须是 libchess 给出的合法走法
         legal = self.game.legal_moves()
         choices = [m for m in legal if m == move or (len(move) == 4 and m[:4] == move)]
-        if not choices:
+        if not choices:  # 非法：要求恢复棋盘，并亮红灯
             self.pending = None
             self.restore = True
             self._clear_computer_feedback()
@@ -544,12 +558,13 @@ class GameSession:
                 self.feedback_command = f"MARK {move[:2]} {move[2:4]} ILLEGAL"
             self.message = "Illegal move. Restore the last accepted position; use View current position to check it."
             return False
-        if len(choices) > 1:
+        if len(choices) > 1:  # 升变：等用户选择变成哪种棋子
             self.pending = move
             self.promotions = choices
             self.message = "Place the promoted piece, then choose Queen, Rook, Bishop or Knight."
             return False
         move = choices[0]
+        # 电脑回合：只接受屏幕上显示的那步电脑走法
         if self.mode == "pvc" and self.game.fen().split()[1] != self.human:
             if not self.computer_move or move != self.computer_move:
                 self.restore = True
@@ -561,6 +576,7 @@ class GameSession:
             self.promotions = choices
             self.message = "Place the indicated replacement piece and confirm it on screen."
             return False
+        # 第 2 道门：实际棋盘必须和“走完这步应有的样子”一致
         if expected_occupancy(self.game.fen(), move) != self.mask:
             # 模糊走法与替换棋子必须在摆好后重新人工确认，不能后台自动通过。
             self.pending = None if explicit or self.ambiguous else move
@@ -580,6 +596,7 @@ class GameSession:
                 result = "0-1" if candidate.fen().split()[1] == "w" else "1-0"
             elif status and status != "Check.":
                 result = "1/2-1/2"
+            # 第 3 道门：先存进数据库（一个事务），成功才继续
             self.store.move(self.game_id, len(candidate.move_history), move, candidate.fen(), self.clock_values(), result, status)
         except BaseException:
             candidate.close()
@@ -588,7 +605,7 @@ class GameSession:
             raise
         capture=captured_square(self.game.fen(),move)
         self.game.close()
-        self.game = candidate
+        self.game = candidate  # 三道门都通过：换上新局面
         self._capture_flash=(self.generation,candidate.fen(),capture,self.now()+.8) if capture is not None and not guided else None
         # Confirmed execution relinquishes the pending Stockfish LED guidance.
         self._computer_instruction = None
@@ -607,7 +624,7 @@ class GameSession:
             self.feedback_command = "LED_CLEAR"
         self.last_tick = accepted_at
         self._observe_guidance()
-        self.maybe_search()
+        self.maybe_search()  # 轮到电脑或需要提示时，开始后台搜索
         return True
 
     # 只更新时钟，不重复处理其他任务。
@@ -694,7 +711,7 @@ class GameSession:
         if not computer and self.hint and not force_hint:
             return
         fen = self.game.fen()
-        self.search_key = (self.generation, fen)
+        self.search_key = (self.generation, fen)  # 给这次搜索贴标签：第几盘 + 什么局面
         self.search_role = "computer" if computer else "coach" if coach else "hint"
         self.search_started = self.now()
         if coach:
@@ -728,10 +745,11 @@ class GameSession:
                 self.hint_error = str(exc)
                 self.message = "AI coaching unavailable. Both players can continue; open AI coaching to retry." if role == "coach" else "Stockfish unavailable. Check engine installation, then retry Hint."
             return
-        if not self.active or key != (self.generation, self.game.fen()):
+        if not self.active or key != (self.generation, self.game.fen()):  # 标签对不上：局面已经变了，结果作废
             return
         if role == "coach" and not self.coaching[self.game.fen().split()[1]]:
             return
+        # 再查一次合法性，不合法的结果一律不用
         if move not in self.game.legal_moves():
             self.hint_error = "AI coach returned an invalid move" if role == "coach" else "Engine returned an invalid move"
             self.message = "Advice rejected. Open AI coaching or Hint to retry."

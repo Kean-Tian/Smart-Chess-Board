@@ -103,9 +103,9 @@ class Game:
     # 合法才更新局面和历史。
     def play(self, move):
         try:
-            accepted = self.rules.scb_rules_play_move(self.handle, move.encode("ascii"))
+            accepted = self.rules.scb_rules_play_move(self.handle, move.encode("ascii"))  # 通过 ctypes 调用 C++ 适配层（libchess）
             if accepted:
-                self.move_history.append(move)
+                self.move_history.append(move)  # 只有被接受的走法才记进历史
             return accepted
         except UnicodeEncodeError:
             return False

@@ -113,6 +113,7 @@ def format_scan_timing(frame: Frame, reply_ms: float) -> str:
     if any(value < 0 for value in values.values()):
         raise ValueError("Negative timing counter")
 
+    # 把微秒计数显示成毫秒文字。
     def milliseconds(name):
         return f"{values[name] / 1000:.3f} ms" if values[name] else "not recorded yet"
 
@@ -156,15 +157,16 @@ class ScbLink:
     # 准备初始状态。
     def __init__(self, serial_port):
         self.serial = serial_port
-        self.events = queue.Queue(maxsize=128)
+        self.events = queue.Queue(maxsize=128)  # MCU 主动发的事件，最多存 128 条，满了丢最旧的
         self.board: int | None = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()
-        self._pending = {}
-        self._counter = secrets.randbelow(1_000_000_000) + 1
+        self._pending = {}  # 请求编号 → 回信箱（每个请求一个 Queue）
+        self._counter = secrets.randbelow(1_000_000_000) + 1  # 编号从随机数开始，重连后不会和旧回复混淆
         self._motion_log=os.environ.get("SCB_MOTION_LOG")=="1"
         self._failure: Exception | None = None
+        # 两个后台线程：一个专门收消息，一个专门发心跳
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
         self._heartbeat = threading.Thread(target=self._heartbeat_loop, daemon=True)
         self._reader.start()
@@ -181,7 +183,7 @@ class ScbLink:
         except Exception:
             self.close()
             raise
-        self._heartbeat.start()
+        self._heartbeat.start()  # 确认 MCU 能回答 PING 之后才开始心跳
 
     # 打开串口，开始接收消息。
     @classmethod
@@ -206,15 +208,15 @@ class ScbLink:
             raise
 
     # Send one ASCII command line with a request ID; serialize concurrent writes.
-    # 写完临时文件，再替换旧预设。
+    # 给命令加上请求编号，检查后写入串口。
     def _write(self, command, request_id):
         if not command or any((ord(ch) < 32 and ch != '\t') or ord(ch) > 126
                               for ch in command):
             raise ValueError("Command must be one printable ASCII line; no Esc/control characters")
-        payload = f"@{request_id} {command}\n".encode("ascii")
-        if len(payload) > 127:
+        payload = f"@{request_id} {command}\n".encode("ascii")  # 加上 @编号，MCU 回复时会原样带回
+        if len(payload) > 127:  # MCU 一行最多收 127 字节
             raise ValueError("Command too long")
-        with self._write_lock:
+        with self._write_lock:  # 多个线程都会发命令：加锁，保证一行不会被别的内容插进来
             if self._failure:
                 raise DeviceError(str(self._failure))
             if self.serial.write(payload) != len(payload):
@@ -244,12 +246,12 @@ class ScbLink:
                 # Block for one byte, then drain only bytes already buffered. Small
                 # BOARD/reply lines must not wait for a 256-byte read to time out.
                 waiting = getattr(self.serial, "in_waiting", 0)
-                chunk = self.serial.read(min(256, max(1, waiting)))
+                chunk = self.serial.read(min(256, max(1, waiting)))  # 至少等 1 字节（最多 0.1 s），再把已到的全部取走
                 for byte in chunk:
                     if byte != 10:
                         if not discard:
                             fragment.append(byte)
-                            if len(fragment) > 512:
+                            if len(fragment) > 512:  # 一行太长：丢弃到下一个换行
                                 fragment.clear()
                                 discard = True
                         continue
@@ -257,13 +259,14 @@ class ScbLink:
                         discard = False
                         continue
                     try:
-                        frame = parse_frame(fragment.decode("ascii"))
+                        frame = parse_frame(fragment.decode("ascii"))  # 解析成 Frame（类型、编号、内容）
                     except (ValueError, UnicodeError):
                         fragment.clear()
                         continue
                     fragment.clear()
                     if self._motion_log and frame.kind in {"DONE","ERR","FAULT","SNAPSHOT"}:
                         print(f'{time.time():.3f} RX {frame.kind} {frame.request_id} {frame.payload}',flush=True)
+                    # 有编号 = 某个请求的回复：投进对应的回信箱
                     if frame.request_id is not None:
                         with self._lock:
                             pending = self._pending.get(frame.request_id)
@@ -274,7 +277,7 @@ class ScbLink:
                             self.board = int(frame.payload, 16)
                         try:
                             self.events.put_nowait(frame)
-                        except queue.Full:
+                        except queue.Full:  # 队列满：扔掉最旧的一条，保留最新的
                             try:
                                 self.events.get_nowait()
                             except queue.Empty:
@@ -285,7 +288,7 @@ class ScbLink:
                 self._failure = exc
                 with self._lock:
                     for pending in self._pending.values():
-                        pending.put(Frame("ERR", None, "DISCONNECTED"))
+                        pending.put(Frame("ERR", None, "DISCONNECTED"))  # 串口断了：让所有正在等回复的请求立刻失败
 
     # Send PING every 0.5 seconds so the MCU can detect a lost control link.
     # 定期发心跳，告诉 MCU 连接还在。
@@ -301,7 +304,7 @@ class ScbLink:
     # 发请求，等对应编号的回复。
     def request(self, command, timeout=2.0, wait_done=False):
         request_id = self._next_id()
-        pending = queue.Queue()
+        pending = queue.Queue()  # 这个请求专用的回信箱
         with self._lock:
             self._pending[request_id] = pending
         try:
@@ -311,15 +314,16 @@ class ScbLink:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise queue.Empty
-                frame = pending.get(timeout=remaining)
+                frame = pending.get(timeout=remaining)  # 只等自己的回信，最多等到截止时间
                 if frame.kind == "ERR":
                     raise DeviceError(frame.payload)
+                # 运动类请求要等 DONE；普通请求收到 ACK / STATUS 等就返回
                 if frame.kind == "DONE" or (not wait_done and frame.kind in {"ACK", "STATUS", "TIMING", "PLATFORM", "SNAPSHOT"}):
                     return frame
         except queue.Empty as exc:
             # Never replay an uncertain movement request.
             try:
-                self._fire("STOP")
+                self._fire("STOP")  # 超时：发 STOP，绝不重发原命令（动作可能已执行了一半）
             except Exception:
                 pass
             raise TimeoutError(f"MCU reply timed out: {command}") from exc
@@ -333,7 +337,7 @@ class ScbLink:
         if self._stop.is_set():
             return
         try:
-            self._fire("STOP")
+            self._fire("STOP")  # 关闭前先让 MCU 停下所有动作
         except Exception:
             pass
         self._stop.set()

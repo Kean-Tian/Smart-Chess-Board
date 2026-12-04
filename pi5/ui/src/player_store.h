@@ -20,7 +20,7 @@ typedef struct {
     char error[192];
 } PlayerStore;
 
-/* No seed players: all names and the current selection come from SQLite. */
+// 没有预置玩家：所有名字和当前选择都来自 SQLite
 bool player_store_open(PlayerStore *store, const char *path);
 void player_store_close(PlayerStore *store);
 bool player_store_page(PlayerStore *store, int offset, ScbPlayer *rows, int *count, int *total);

@@ -3,7 +3,25 @@
 Manual execution is the default. Automatic execution requires explicit runtime
 opt-in and a user request. All rules/database mutations stay on the state loop.
 """
-# 连接 UI、棋局和 MCU。
+# 后台程序：socket 的另一头，也是总调度。
+#
+# 消息格式：每条是一行 JSON，以换行结尾。屏幕发 {"cmd":...}，这里回 {"type":...}。
+#
+# Server：
+#   建 socket，加文件锁（同一时间只能跑一个后台），只接受一个屏幕连接，多余的直接关掉。
+#   主循环 run() 每一圈：
+#     ① 最多等 5 ms，看有没有新连接或新数据；
+#     ② 按换行切出命令交给 UiCore.handle() 分派；出错就把原因写进 notice，不让程序崩掉；
+#     ③ UiCore.update() 推进后台：收工作线程结果、读 MCU 事件、走时钟；
+#     ④ 棋盘一变就立刻推 state，否则每 50 ms（20 Hz）推一次。
+#
+# UiCore：
+#   把命令分给棋盘连接（scb_link）、棋局（ui_game.GameSession）、LED / 电机诊断等模块。
+#   管工作线程：USB、运动、LED、急停各有一个单线程小帮手（ThreadPoolExecutor），
+#   会等待的慢操作交给它们做，主循环只用 done() 查结果，不会被卡住。
+#   管故障：latch_fault() 锁住故障，stop_motion() 停止运动，
+#   屏幕断开时 controller_lost() 收尾。
+#   规则和数据库的修改都只在主循环里做，工作线程不直接改。
 from __future__ import annotations
 from game_leds import frame as game_led_frame, send_frame as send_game_led_frame
 import argparse
@@ -141,7 +159,7 @@ class UiCore:
 
     # 记住故障，暂停并阻止继续。
     def latch_fault(self, reason):
-        self.fault = str(reason)
+        self.fault = str(reason)  # 锁存：要等用户点 Reset fault 才清除
         self.calibrated_motion.invalidate()
         self.motor_diagnostics.home.invalidate()
         self.motor_diagnostics.stop(self.link)
@@ -149,6 +167,7 @@ class UiCore:
         self.check_after = None
         self.session.ready = False
         self.stop_motion()
+        # 正在下棋就暂停，时钟停走
         if self.session.active:
             self.session.pause(f"Board fault: {reason}. Resolve it, reset fault, then Resume.")
 
@@ -227,7 +246,7 @@ class UiCore:
         if self.job:
             raise ValueError("USB operation in progress. Please wait.")
         self.job_kind = kind
-        self.job = self.io.submit(operation)
+        self.job = self.io.submit(operation)  # 交给 scb-usb 单线程小帮手；主循环用 job.done() 查结果
 
     def handle(self, request):
         # 接收 UI 的 JSON 命令，分发给棋盘连接或游戏状态模块。
@@ -778,9 +797,10 @@ class UiCore:
                 old.close()
                 self.session.connection(False)
             else:
+                # 每轮最多处理 256 条 MCU 事件，不长时间占住主循环
                 for _ in range(256):
                     try:
-                        frame = self.link.events.get_nowait()
+                        frame = self.link.events.get_nowait()  # 不等待：没有新事件就跳出
                     except queue.Empty:
                         break
                     try:
@@ -795,14 +815,14 @@ class UiCore:
                             if (self.motion_context and len(self.motion_context)>3 and self.motion_context[3]=='plan'
                                     and raw!=self.motion_context[5]):
                                 self.motion_cancel.set()  # No actuation after a board change during preflight.
-                            self.session.on_board(raw)
+                            self.session.on_board(raw)  # 整盘占用交给游戏逻辑
                             if self.check_after is not None and self.session.board_generation > self.check_after:
                                 self.session.check()
                                 self.check_after = None
                         elif frame.kind == "EVENT":
                             if (self.motion_context and len(self.motion_context)>3 and self.motion_context[3]=='plan'
                                     and frame.payload.startswith('AMBIGUOUS')): self.motion_cancel.set()
-                            self.session.event(frame.payload)
+                            self.session.event(frame.payload)  # LIFT / MOVE / AMBIGUOUS 交给游戏逻辑
                         elif frame.kind == "DBSCAN":
                             row = fields(frame)
                             if not all(re.fullmatch(r"[0-9a-fA-F]{16}", row.get(k, "")) for k in ("raw", "stable")):
@@ -820,7 +840,7 @@ class UiCore:
                             row = fields(frame)
                             if re.fullmatch(r"[01]{3}", row.get("mux", "")) and re.fullmatch(r"[01]{8}", row.get("inputs", "")):
                                 self.sensor_rows[row["mux"]] = row
-                        elif frame.kind == "HELLO":
+                        elif frame.kind == "HELLO":  # MCU 重启过：之前的状态都不可信
                             self.debounce_records = []
                             self.debounce_error = ""
                             self.session.ready = False
@@ -828,10 +848,11 @@ class UiCore:
                             self.calibrated_motion.capabilities={};self.calibrated_motion.capability_link=None
                             if self.session.active or self.motor_diagnostics.owned:
                                 self.latch_fault("Board restarted")
-                        elif frame.kind == "FAULT":
+                        elif frame.kind == "FAULT":  # MCU 报故障：锁存并暂停
                             self.latch_fault(frame.payload)
                     except Exception as exc:
                         self.notice = str(exc)
+                # 兜底：每 1 秒主动问一次 SCAN + STATUS（同时测往返时间）
                 if not self.job and now - self.last_poll >= 1.0:
                     self.last_poll = now
                     diagnostics = self.sensor_evidence
@@ -1039,7 +1060,7 @@ class Server:
         self.incoming = bytearray()
         self.outgoing = bytearray()
         self.store = GameStore(database)
-        self.store.interrupt_previous()
+        self.store.interrupt_previous()  # 开机先把上次没下完的对局标成中断
         self.core = UiCore(self.store)
         self.running = True
         self.last_state = -10.0
@@ -1065,11 +1086,12 @@ class Server:
     def run(self):
         # 按换行拆分 JSON 请求，更新后台，并持续发送状态。
         while self.running:
+            # ① 看 socket 有没有新连接或新数据，最多等 5 ms
             for key, _ in self.selector.select(0.005):
                 if key.fileobj is self.listener:
                     client, _ = self.listener.accept()
-                    client.setblocking(False)
-                    if self.client:
+                    client.setblocking(False)  # 非阻塞：读写都不会卡住主循环
+                    if self.client:  # 只允许一个界面连接，多余的直接关闭
                         client.close()
                     else:
                         self.client = client
@@ -1082,9 +1104,10 @@ class Server:
                             self.drop()
                             continue
                         self.incoming.extend(chunk)
-                        if len(self.incoming) > 16384:
+                        if len(self.incoming) > 16384:  # 超过 16 KB 还没有换行：视为异常，断开
                             self.drop()
                             continue
+                        # ② 按换行切出每条 JSON 命令，交给 handle()
                         while b"\n" in self.incoming:
                             line, _, tail = self.incoming.partition(b"\n")
                             self.incoming[:] = tail
@@ -1104,16 +1127,17 @@ class Server:
                         self.drop()
             board_generation = self.core.session.board_generation
             try:
-                self.core.update()
+                self.core.update()  # ③ 推进后台：取 MCU 事件、查小帮手结果、走时钟
             except Exception as exc:
                 self.core.notice = f"Service error: {type(exc).__name__}: {exc}"
             # Push sensor changes immediately; clocks/status target a 20 Hz refresh.
+            # ④ 棋盘一变立刻推状态，否则每 50 ms（20 Hz）推一次
             if self.core.session.board_generation != board_generation or self.now() - self.last_state >= 0.05:
                 self.send(self.core.state())
                 self.last_state = self.now()
             if self.client and self.outgoing:
                 try:
-                    sent = self.client.send(self.outgoing)
+                    sent = self.client.send(self.outgoing)  # 能发多少发多少，剩下的下一轮再发
                     del self.outgoing[:sent]
                 except BlockingIOError:
                     pass
@@ -1143,6 +1167,7 @@ def main():
     parser.add_argument("--database")
     args = parser.parse_args()
     server = Server(args.socket, args.database)
+    # 收到退出信号时，让主循环停下来。
     def stop(*_):
         server.running = False
     signal.signal(signal.SIGTERM, stop)

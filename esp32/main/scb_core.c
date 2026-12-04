@@ -9,24 +9,27 @@
 #include <string.h>
 
 static const unsigned columns[8] = SCB_COLUMN_PINS;
-static const unsigned address[3] = {SCB_PIN_ROW_A0, SCB_PIN_ROW_A1, SCB_PIN_ROW_A2};
+static const unsigned address[3] = {SCB_PIN_ROW_A0, SCB_PIN_ROW_A1, SCB_PIN_ROW_A2};  // 3 根 MUX 行地址线
+// 编译期检查时序参数：一帧要放得下 8 排的稳定时间；帧率高于 50 Hz；去抖至少 2 帧
 _Static_assert(SCB_SCAN_FRAME_US >= 8U * SCB_SCAN_SETTLE_US, "Frame shorter than row settling");
 _Static_assert(SCB_SCAN_FRAME_US < SCB_SCAN_LIMIT_US, "Full-board scan must exceed 50 Hz");
 _Static_assert(SCB_DEBOUNCE_SCANS >= 2U, "Require repeated stable observations");
 static void motion_tick(ScbCore *c, int64_t now);
 static bool motion_watchdogs(ScbCore *c, int64_t now);
 
+// 按格式拼出一行消息，交给发送回调。
 static void emit(ScbCore *c, const char *fmt, ...) {
     char out[SCB_LINE_CAPACITY];
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(out, sizeof(out) - 1U, fmt, ap);
     va_end(ap);
-    if (n < 0 || (size_t)n >= sizeof(out) - 1U) return;
-    out[n] = '\n'; out[n + 1] = 0;
-    c->io.emit(c->io.ctx, out);
+    if (n < 0 || (size_t)n >= sizeof(out) - 1U) return;  // 太长就整行不发，绝不发半行
+    out[n] = '\n'; out[n + 1] = 0;  // 协议规定：每条消息以换行结束
+    c->io.emit(c->io.ctx, out);  // 交给 app_main.c 的 emit_frame() 放进发送队列
 }
 
+// 回复 ACK/ERR 等结果，并带上请求编号 @id。
 static void reply(ScbCore *c, const char *kind, unsigned id, const char *what) {
     emit(c, "%s %u %s", kind, id, what);
 }
@@ -52,70 +55,72 @@ static ScbMotionResult motor_initialize(ScbCore *c, int64_t now) {
     return c->motor.initialized ? SCB_MOTION_OK:SCB_MOTION_CONFIG;
 }
 
-/* Stop actuators, invalidate position and report the failure. */
+// 进入故障状态：关闭执行器、作废定位、发出 FAULT。
 void scb_core_fault(ScbCore *c, const char *reason) {
     c->diagnostic_deadline=0;
     ++c->diagnostic_generation;
     bool interrupted = c->moving;
     unsigned id = c->move_id;
-    if (!power_off(c)) reason = "GPIO";
-    snprintf(c->fault, sizeof(c->fault), "%s", reason);
+    if (!power_off(c)) reason = "GPIO";  // 第一件事：关电机、关电磁铁
+    snprintf(c->fault, sizeof(c->fault), "%s", reason);  // 锁存故障原因，要等 CLEAR_FAULT 才清除
     c->armed = c->moving = false;
-    c->tracker.initialized = false;
+    c->tracker.initialized = false;  // 动作识别重新建立基准，避免把故障前后的变化当成走棋
     c->tracker.pending_count = 0;
+    // 正在等结果的请求（运动、快照）都回 ERR，Pi 不会一直等
     if (interrupted) reply(c, "ERR", id, reason);
     if (c->snapshot_pending) reply(c, "ERR", c->snapshot_id, reason);
     c->snapshot_pending = false;
-    emit(c, "FAULT %s", reason);
+    emit(c, "FAULT %s", reason);  // 主动通知 Pi
 }
 
-/* Write the three address bits that select one of eight sensor rows. */
+// 写 3 根 MUX 地址线，选中要读取的那一排。
 static bool set_row(ScbCore *c, unsigned row) {
-    for (unsigned i = 0; i < 3; ++i)
+    for (unsigned i = 0; i < 3; ++i)  // 排号的第 i 位写到第 i 根地址线（3 位 = 0~7 排）
         if (!c->io.write(c->io.ctx, address[i], (row & (1U << i)) != 0)) return false;
     return true;
 }
 
-/* Initialize safe outputs, sensor polarity, debounce and move-tracking state. */
+// 初始化：先关电机和电磁铁，再准备去抖、动作识别和第 0 排扫描。
 bool scb_core_init(ScbCore *c, ScbIo io, int64_t now) {
-    if (!c || !io.write || !io.read || !io.show_leds || !io.emit) return false;
+    if (!c || !io.write || !io.read || !io.show_leds || !io.emit) return false;  // 必需的硬件回调缺一不可
+    // 清空全部状态，保存硬件回调，并设置传感器极性（有棋子时读到 HIGH 还是 LOW）
     memset(c, 0, sizeof(*c)); c->io = io; c->active_low = SCB_SENSOR_ACTIVE_LOW != 0;
-    /* Must be the first outputs written: motor disable and magnet OFF. */
+    //安全优先：最先写的输出就是“电机关、电磁铁关”
     if (!io.write(io.ctx, SCB_PIN_MOTOR_EN, true) ||
         !io.write(io.ctx, SCB_PIN_MAGNET, false) ||
         !io.write(io.ctx, SCB_PIN_X_STEP, false) ||
         !io.write(io.ctx, SCB_PIN_Y_STEP, false)) return false;
-    /* Missing calibration is expected, but initialization must still stop safely. */
+    // 没有校准数据是正常的，但初始化后电机必须处于安全的停止状态
     ScbMotionResult motor_result = motor_initialize(c, now);
     if (motor_result != SCB_MOTION_OK && motor_result != SCB_MOTION_CONFIG) return false;
     scb_led_grid_init(&c->leds);
     c->leds.first_row_is_rank_eight = SCB_LED_REVERSE_ROWS;
     c->leds.first_column_is_file_h = SCB_LED_REVERSE_COLUMNS;
-    scb_move_tracker_initialize(&c->tracker);
+    scb_move_tracker_initialize(&c->tracker);  // 动作识别：清空基准
+    // 去抖器设为连续 2 帧相同；先选中第 0 排
     if (scb_debouncer_initialize(&c->debounce, SCB_DEBOUNCE_SCANS) < 0 ||
         !set_row(c, 0)) return false;
-    c->row_ready_at = now + SCB_SCAN_SETTLE_US;
+    c->row_ready_at = now + SCB_SCAN_SETTLE_US;  // 第 0 排等 1 ms 稳定后才读
     c->frame_started_at = now;
     if (!io.show_leds(io.ctx, &c->leds)) return false;
-    emit(c, "HELLO SCB_MASTER_PCB_V3_S3 1");
+    emit(c, "HELLO SCB_MASTER_PCB_V3_S3 1");  // 开机问候：Pi 收到 HELLO 就知道 MCU 刚启动
     return true;
 }
 
-/* Pack 64 logical occupied flags into a mask: bit0=a1, bit63=h8. */
+// 把 64 格占用打包成 64 位掩码（bit0=a1，bit63=h8）。
 static uint64_t occupancy_bits(const bool map[64]) {
     uint64_t bits = 0;
     for (unsigned i = 0; i < 64; ++i) if (map[i]) bits |= UINT64_C(1) << i;
     return bits;
 }
 
-/* Send a stable BOARD or a complete pre-debounce RAW occupancy mask. */
+// 发送整盘占用：去抖后的 BOARD，或去抖前的 RAW。
 static void board_report(ScbCore *c, bool raw) {
     uint64_t bits = occupancy_bits(raw ? c->raw_frame : c->stable);
-    emit(c, "%s %016llX", raw ? "RAW" : "BOARD", (unsigned long long)bits);
+    emit(c, "%s %016llX", raw ? "RAW" : "BOARD", (unsigned long long)bits);  // 例：BOARD FFFF00000000FFFF
+    // 下面只是标记哪些排需要输出调试信息（SENSOR 行），不影响棋盘数据
     if (!raw) {
-        /* Include vacated rows, including removal of the last magnet. Keep rows
-         * pending through coalescing so a later change cannot hide the update.
-         */
+        // 变空的排也要报告（包括拿走最后一颗棋子）；待报告的排会累积，后面的变化不会把这次更新盖掉
         uint64_t relevant = bits | (bits ^ c->sensor_reported_bits);
         c->sensor_reported_bits = bits;
         for (unsigned row = 0; row < 8; ++row) {
@@ -127,7 +132,7 @@ static void board_report(ScbCore *c, bool raw) {
     }
 }
 
-/* Report one captured row; do not mix a partial new scan with a completed frame. */
+// 报告某一排的原始输入（调试用）。
 static void sensor_row_report(ScbCore *c, const char *kind, unsigned row,
                               uint8_t captured, uint64_t bits, unsigned frame) {
     char inputs[9];
@@ -141,10 +146,10 @@ static void sensor_row_report(ScbCore *c, const char *kind, unsigned row,
          c->active_low ? "LOW" : "HIGH");
 }
 
-/* Report captured MUX/input data from the accepted frame; limit automatic traces. */
+// 按时间间隔输出传感器调试信息，避免刷屏。
 static void sensor_trace(ScbCore *c, int64_t now, bool force) {
     if (!c->board_ready) return;
-    /* Explicit SCAN includes empty rows: all eight MUX/input combinations. */
+    // 收到 SCAN 时 8 排全部输出，包括空排
     if (force) c->sensor_trace_rows = 0xffU;
     if (!c->sensor_trace_rows) return;
     if (!force && c->sensor_trace_at &&
@@ -152,8 +157,7 @@ static void sensor_trace(ScbCore *c, int64_t now, bool force) {
     uint64_t bits = occupancy_bits(c->stable);
     for (unsigned row = 0; row < 8; ++row) {
         if (!(c->sensor_trace_rows & (1U << row))) continue;
-        /* These inputs were captured for this MUX address in the same accepted
-           frame as occupy, not re-read after the scanner changed address. */
+        // 这些输入和 occupy 来自同一个被接受的帧，不是换排之后重新读的
         sensor_row_report(c, "SENSOR", row, c->stable_inputs[row], bits, c->stable_frame);
     }
     c->sensor_trace_pending = false;
@@ -161,20 +165,23 @@ static void sensor_trace(ScbCore *c, int64_t now, bool force) {
     c->sensor_trace_at = now;
 }
 
-/* Read one settled row; after eight rows, debounce and report the complete board. */
+// 扫描状态机：稳定时间到就读一排；读满 8 排后去抖、识别动作并上报。
 static void scan_tick(ScbCore *c, int64_t now) {
-    if (now < c->row_ready_at) return;
+    if (now < c->row_ready_at) return;  // 这一排还没稳定：立刻返回，不原地等待（非阻塞）
+    // 轮询读取当前选中这一排的 8 个格子
     uint8_t inputs = 0;
     for (unsigned col = 0; col < 8; ++col) {
         bool high = c->io.read(c->io.ctx, columns[col]);
-        if (high) inputs |= (uint8_t)(1U << col);
+        if (high) inputs |= (uint8_t)(1U << col);  // 原始电平，留作调试
+        // 按接线方向换算成棋盘的行和列
         unsigned rank = SCB_SENSOR_REVERSE_ROWS ? 7U - c->row : c->row;
         unsigned file = SCB_SENSOR_REVERSE_COLUMNS ? 7U - col : col;
-        c->sampled[rank * 8U + file] = c->active_low ? !high : high;
+        c->sampled[rank * 8U + file] = c->active_low ? !high : high;  // 按极性换成“有/没有棋子”
     }
     c->sampled_inputs[c->row] = inputs;
-    if (++c->row == 8) {
+    if (++c->row == 8) {  //8 排都读完 = 得到完整的一帧 64 格
         c->row = 0;
+        // 记录帧间隔：最近一次、最大值
         if (c->scan_frames) {
             int64_t gap = now - c->last_frame_at;
             c->frame_us = (unsigned)(gap > UINT_MAX ? UINT_MAX : gap);
@@ -183,14 +190,16 @@ static void scan_tick(ScbCore *c, int64_t now) {
         }
         c->last_frame_at = now;
         ++c->scan_frames;
+        // 保存去抖前的原始帧，供 RAW 命令查看
         memcpy(c->raw_frame, c->sampled, sizeof(c->raw_frame));
         memcpy(c->raw_inputs, c->sampled_inputs, sizeof(c->raw_inputs));
+        // 出现新的候选帧时记下开始时间，用来计算去抖耗时
         if (!c->debounce.has_candidate ||
             memcmp(c->sampled, c->debounce.candidate, sizeof(c->sampled)))
             c->debounce_started_at = now;
+        //去抖：连续 2 帧相同、而且和当前稳定棋盘不同，才返回“已接受”
         bool accepted = scb_debouncer_update(&c->debounce, c->sampled, c->stable) > 0;
-        /* Keep changed candidates and their confirmation, not 100 serial prints/s.
-         * No serial output or allocation is performed by this evidence capture. */
+        // 去抖证据：把“新候选出现”和“被接受”记进 8 格环形记录，供 DEBOUNCE 命令查看
         if (c->debounce.candidate_count == 1U || accepted) {
             unsigned slot = c->debounce_log_next;
             c->debounce_log[slot].raw = occupancy_bits(c->sampled);
@@ -202,27 +211,25 @@ static void scan_tick(ScbCore *c, int64_t now) {
             c->debounce_log_next = (slot + 1U) % 8U;
             if (c->debounce_log_size < 8U) ++c->debounce_log_size;
         }
-        if (accepted) {
+        if (accepted) {  //稳定棋盘变了：主动上报（只在变化时发，事件驱动）
             c->debounce_us = (unsigned)(now - c->debounce_started_at);
-            c->board_ready = true;
+            c->board_ready = true;  // 至少有过一次稳定棋盘，SCAN才能回答
             memcpy(c->stable_inputs, c->sampled_inputs, sizeof(c->stable_inputs));
             c->stable_frame = c->scan_frames;
-            board_report(c, false);
-            /* During commanded robot travel, occupancy is telemetry, not a human move. */
+            board_report(c, false);  // 发 BOARD <64 位掩码>
+            // 电机移动时不识别动作；否则比较前后两盘，发 EVENT（LIFT/MOVE/AMBIGUOUS…）
             if (!c->moving && !c->ignore_frames) {
                 ScbBoardEvent ev;
                 if (scb_move_tracker_process(&c->tracker, c->stable, &ev) == 0)
                     emit(c, "EVENT %s", ev.message);
             }
-        } else if (c->board_ready &&
+        } else if (c->board_ready &&  // 棋盘没变但又确认了一帧：只刷新诊断数据，不重复上报
                    c->debounce.candidate_count >= SCB_DEBOUNCE_SCANS &&
                    !memcmp(c->sampled, c->stable, sizeof(c->stable))) {
-            /* An unchanged confirmed board is still a newly observed frame.
-             * Refresh diagnostics without emitting duplicate moves or BOARD events.
-             */
             memcpy(c->stable_inputs, c->sampled_inputs, sizeof(c->stable_inputs));
             c->stable_frame = c->scan_frames;
         }
+        // 运动刚结束的几帧：只用来重建动作识别的基准，不产生走棋事件
         if (!c->moving && c->ignore_frames) {
             --c->ignore_frames;
             scb_move_tracker_initialize(&c->tracker);
@@ -231,8 +238,7 @@ static void scan_tick(ScbCore *c, int64_t now) {
                 scb_move_tracker_process(&c->tracker, c->stable, &ev);
             }
         }
-        /* A correlated snapshot must contain stable observations taken AFTER
-           its request, including when occupancy did not change after motion. */
+        // new scan：请求之后至少又扫了 3 帧、而且棋盘稳定，才回答 SNAPSHOT
         if (c->snapshot_pending && !c->moving && !c->fault[0] &&
             !c->ignore_frames &&
             c->scan_frames - c->snapshot_after >= SCB_DEBOUNCE_SCANS + 1U &&
@@ -244,15 +250,17 @@ static void scan_tick(ScbCore *c, int64_t now) {
         }
         sensor_trace(c, now, false);
     }
+    //选中下一排，并安排下次读取的时间
     if (!set_row(c, c->row)) { scb_core_fault(c, "GPIO"); return; }
-    if (c->row == 0) {
+    if (c->row == 0) {  // 新一帧：从上一帧开始算起 10 ms 后开始（100 Hz）
         int64_t next = c->frame_started_at + SCB_SCAN_FRAME_US;
-        /* A delayed task never fabricates catch-up frames. */
+        // 已经迟到就从现在开始，不连扫好几帧来“补帧”
         c->frame_started_at = next > now ? next : now;
         c->row_ready_at = c->frame_started_at + SCB_SCAN_SETTLE_US;
-    } else c->row_ready_at = now + SCB_SCAN_SETTLE_US;
+    } else c->row_ready_at = now + SCB_SCAN_SETTLE_US;  // 同一帧内：换排后等 1 ms 稳定再读
 }
 
+// 把文字转成整数，并检查是否在范围内。
 static bool integer(const char *s, long lo, long hi, long *v) {
     if (!s || !*s || *s == '+' || *s == ' ') return false;
     char *end; errno = 0; long n = strtol(s, &end, 10);
@@ -350,14 +358,16 @@ static ScbMotionResult start_calibrated(ScbCore *c,uint32_t start,uint32_t maxim
     return SCB_MOTION_OK;
 }
 
-/* Dispatch complete commands to status, sensing, LED, motion and stop handlers. */
+// 解析一行命令（含可选的 @id），分派给对应的处理代码。
 static void command(ScbCore *c, char *line, int64_t now) {
     char *args[9]; unsigned n = 0, id = 0; char *save = NULL;
+    // 按空格拆成单词，最多 9 个；太多就回 ERR ARGS
     for (char *t = strtok_r(line, " \t\r", &save); t; t = strtok_r(NULL, " \t\r", &save)) {
         if (n == 9) { reply(c, "ERR", 0, "ARGS"); return; }
         args[n++] = t;
     }
-    if (!n) return;
+    if (!n) return;  // 空行：忽略
+    //开头是 @数字 就是请求编号：记下来，回复时原样带回，Pi 才能配对
     if (args[0][0] == '@') {
         long number;
         if (!integer(args[0] + 1, 0, INT_MAX, &number)) { reply(c, "ERR", 0, "ID"); return; }
@@ -495,11 +505,12 @@ static void command(ScbCore *c, char *line, int64_t now) {
         c->magnet=true; c->magnet_started=now; c->magnet_pulse_until=now+ms*1000;
         reply(c,"ACK",id,"MAGNET_PULSE"); return;
     }
+    // PING：Pi 每 0.5 s 发一次心跳，记下时间供看门狗判断连接是否还在
     if (!strcmp(cmd, "PING") && n == 1) {
         c->last_ping = now; reply(c, "ACK", id, "PING"); return;
     }
+    // CLEAR_FAULT：人工确认后清除锁存的故障；只清标记，不会启动任何动作
     if (!strcmp(cmd, "CLEAR_FAULT") && n == 1) {
-        /* This resets the latch only; it never arms or moves the mechanism. */
         if (c->moving || c->snapshot_pending) { reply(c, "ERR", id, "BUSY"); return; }
         if (!power_off(c)) { scb_core_fault(c, "GPIO"); reply(c, "ERR", id, "GPIO"); return; }
         c->armed = false;
@@ -524,30 +535,33 @@ static void command(ScbCore *c, char *line, int64_t now) {
         c->armed = false;
         reply(c, "ACK", id, cmd); return;
     }
+    // STATUS：报告当前状态（是否通电、是否在动、电磁铁、极性、故障）
     if (!strcmp(cmd, "STATUS") && n == 1) {
         emit(c, "STATUS %u armed=%u moving=%u magnet=%u origin=%u steps=%u polarity=%s fault=%s manual_magnet=%u", id,
              c->armed, c->moving, c->magnet, c->motor.referenced, 0U,
              c->active_low ? "LOW" : "HIGH", c->fault[0] ? c->fault : "NONE", c->diagnostic_magnet_latched);
         return;
     }
+    // SNAPSHOT：要一张“请求之后才拍的”棋盘；这里只登记，真正的回答在 scan_tick() 里发
     if (!strcmp(cmd, "SNAPSHOT") && n == 1) {
         if (c->fault[0]) { reply(c, "ERR", id, "FAULT_LATCHED"); return; }
         if (c->moving || c->snapshot_pending) { reply(c, "ERR", id, "BUSY"); return; }
         if (!c->board_ready) { reply(c, "ERR", id, "NOT_READY"); return; }
         c->snapshot_pending = true; c->snapshot_id = id;
-        c->snapshot_after = c->scan_frames; return;
+        c->snapshot_after = c->scan_frames; return;  // 记下当前帧号，之后的帧才算“新的”
     }
+    // INPUTS：立即读一次 8 根列引脚的电平（查线用，不是整盘扫描）
     if (!strcmp(cmd, "INPUTS") && n == 1) {
         char levels[9];
         for (unsigned col = 0; col < 8; ++col)
             levels[col] = c->io.read(c->io.ctx, columns[col]) ? '1' : '0';
         levels[8] = '\0';
-        /* Instantaneous pin levels in DIG_OUT1..8 order, not a board scan. */
         emit(c, "STATUS %u inputs=%s", id, levels);
         return;
     }
+    // DEBOUNCE：把最近 8 条去抖记录发给 Pi（证明“连续 2 帧相同才接受”）
     if (!strcmp(cmd, "DEBOUNCE") && n == 1) {
-        /* The bounded history survives UI refreshes; no change to scan timing. */
+        // 最多保留 8 条记录，界面刷新不会清掉，也不影响扫描时序
         for (unsigned i = 0; i < c->debounce_log_size; ++i) {
             unsigned slot = (c->debounce_log_next + 8U - c->debounce_log_size + i) % 8U;
             emit(c, "DBSCAN frame=%u raw=%016llX stable=%016llX count=%u need=%u updated=%u known=%u",
@@ -559,6 +573,7 @@ static void command(ScbCore *c, char *line, int64_t now) {
         }
         reply(c, "ACK", id, "DEBOUNCE"); return;
     }
+    // TIMING：扫描计时证据：总帧数、帧间隔、最大间隔、漏帧数、去抖耗时
     if (!strcmp(cmd, "TIMING") && n == 1) {
         emit(c, "TIMING %u frames=%u frame_us=%u max_us=%u misses=%u debounce_us=%u", id,
              c->scan_frames, c->frame_us, c->max_frame_us, c->scan_misses, c->debounce_us);
@@ -573,10 +588,11 @@ static void command(ScbCore *c, char *line, int64_t now) {
              s.led_last_us, s.led_max_us, s.led_late, s.led_failed, s.heap_free, s.heap_min);
         return;
     }
+    // SCAN：发最新的稳定整盘（BOARD）+ 每排输入；RAW：发去抖前的原始整盘
     if ((!strcmp(cmd, "SCAN") && n == 1) ||
         (!strcmp(cmd, "RAW") && (n == 1 || (n == 2 && !strcmp(args[1], "TRACE"))))) {
         bool raw = !strcmp(cmd, "RAW");
-        if (raw ? !c->scan_frames : !c->board_ready) {
+        if (raw ? !c->scan_frames : !c->board_ready) {  // 还没扫出过第一帧：回 NOT_READY
             reply(c, "ERR", id, "NOT_READY"); return;
         }
         board_report(c, raw);
@@ -738,22 +754,22 @@ bad_args:
     reply(c, "ERR", id, "COMMAND_OR_ARGS");
 }
 
-/* Assemble UART bytes into command lines; discard malformed or overlong lines. */
+// 把收到的字节拼成一行：坏行整行丢弃，完整的行交给 command()。
 void scb_core_feed(ScbCore *c, const void *bytes, size_t len, int64_t now) {
-    /* A late PING must not conceal an already-expired motion watchdog. */
-    (void)motion_watchdogs(c, now);
+    (void)motion_watchdogs(c, now);  // 先检查看门狗，迟到的 PING 不能掩盖已经超时
     const unsigned char *p = bytes;
     for (size_t i = 0; i < len; ++i) {
         unsigned char ch = p[i];
-        if (ch == '\n') {
-            if (c->discard_line) reply(c, "ERR", 0, "LINE_DROPPED");
-            else { c->input[c->input_len] = 0; command(c, c->input, now); }
-            c->input_len = 0; c->discard_line = false;
+        if (ch == '\n') {  // 遇到换行 = 一行结束
+            if (c->discard_line) reply(c, "ERR", 0, "LINE_DROPPED");  // 这一行之前已判定为坏行
+            else { c->input[c->input_len] = 0; command(c, c->input, now); }  // 完整的行：交给解析
+            c->input_len = 0; c->discard_line = false;  // 重新开始收下一行
         } else if (!c->discard_line) {
+            // 控制字符、非 ASCII 或超长：整行作废，一直丢到下一个换行
             if ((ch < 32 && ch != '\t' && ch != '\r') || ch > 126 ||
                 c->input_len >= sizeof(c->input) - 1U) {
                 c->discard_line = true; c->input_len = 0;
-            } else c->input[c->input_len++] = (char)ch;
+            } else c->input[c->input_len++] = (char)ch;  // 正常字符：追加到当前行
         }
     }
 }
@@ -821,8 +837,8 @@ static void motion_tick(ScbCore *c, int64_t now) {
     }
 }
 
-/* Advance motion/watchdogs and scanning once per control-task tick. */
+// 每个 1 ms 节拍调用一次：先推进电机，再推进扫描。
 void scb_core_tick(ScbCore *c, int64_t now) {
-    motion_tick(c, now);
-    scan_tick(c, now);
+    motion_tick(c, now);  // 电机进度和安全检查（队友部分）
+    scan_tick(c, now);  // 传感器扫描状态机
 }
