@@ -4,6 +4,7 @@ Manual execution is the default. Automatic execution requires explicit runtime
 opt-in and a user request. All rules/database mutations stay on the state loop.
 """
 from __future__ import annotations
+from game_leds import frame as game_led_frame, send_frame as send_game_led_frame
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
@@ -173,11 +174,12 @@ class UiCore:
                 self.setup_pending = True
                 self.led_job = self.led_io.submit(lambda: link.request(command, timeout=0.4))
             return  # Cleanup precedes newer gameplay; no stale setup queue remains.
-        desired = self.session.feedback_command
+        desired = game_led_frame(self.session)
         if self.link and not self.led_job and desired != self.led_sent and not self.fault:
             link = self.link
             self.led_context = (link, desired)
-            self.led_job = self.led_io.submit(lambda: link.request(desired, timeout=0.4))
+            previous=self.led_sent
+            self.led_job = self.led_io.submit(send_game_led_frame,link,desired,previous)
 
     def refresh_setup_feedback(self):
         s = self.session

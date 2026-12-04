@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import time
 
+from game_leds import captured_square
 from board_game import Game, expected_occupancy, occupancy, fen_board
 from stockfish_engine import Stockfish
 from ui_coach import request_ui_coaching
@@ -62,10 +63,11 @@ class GameSession:
         self.motion_active = False
         self.motion_move = ""
         self.feedback_command = "LED_CLEAR"
-        # Pending execution and accepted feedback share a wire command, not ownership.
+        # Track pending Stockfish guidance separately from accepted move feedback.
         self._computer_instruction = None
         self._computer_mark = None
         self._computer_feedback_allowed = True
+        self._capture_flash = None
         # Private occupancy evidence; never used to accept a move or infer identity.
         self._guide_position = None
         self._guide_mask = self._guide_at = None
@@ -512,6 +514,8 @@ class GameSession:
         if self.ambiguous and not explicit:
             self.message = "Confirm the intended move before continuing."
             return False
+        guided=bool(self._computer_instruction or self.legal_source)
+        computer_guided=bool(self._computer_instruction)
         self._reset_guidance()
         legal = self.game.legal_moves()
         choices = [m for m in legal if m == move or (len(move) == 4 and m[:4] == move)]
@@ -565,9 +569,11 @@ class GameSession:
             self.pause("Move was not saved. Restore the board before resuming.")
             self.restore = True
             raise
+        capture=captured_square(self.game.fen(),move)
         self.game.close()
         self.game = candidate
-        # Relinquish ownership before assigning the identical accepted MARK.
+        self._capture_flash=(self.generation,candidate.fen(),capture,self.now()+.8) if capture is not None and not guided else None
+        # Confirmed execution relinquishes the pending Stockfish LED guidance.
         self._computer_instruction = None
         self._computer_mark = None
         self.last_move, self.pending = move, None
@@ -578,7 +584,7 @@ class GameSession:
         self.committed_generation = self.board_generation
         self.result, self.reason = result, status
         self.message = status or "Move accepted."
-        self.feedback_command = f"MARK {move[:2]} {move[2:4]} LEGAL"
+        self.feedback_command = "LED_CLEAR" if computer_guided else f"MARK {move[:2]} {move[2:4]} LEGAL"
         if result != "*":
             self.active = self.ready = self.verified = False
             self.feedback_command = "LED_CLEAR"
