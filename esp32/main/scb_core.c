@@ -34,19 +34,22 @@ static void reply(ScbCore *c, const char *kind, unsigned id, const char *what) {
 /* Release the magnet, disable motor drivers and clear STEP outputs. */
 static bool power_off(ScbCore *c) {
     bool ok = !c->io.test_stop || c->io.test_stop(c->io.ctx);
-    c->test_motion=c->coordinated_motion=false; c->magnet_pulse_until=c->transfer_deadline=0;
-    ok = (scb_motor_stop(&c->motor) == SCB_MOTOR_OK) && ok;
+    c->test_motion=c->coordinated_motion=c->tracked_motion=false; c->magnet_pulse_until=c->transfer_deadline=0;
+    ok = c->io.write(c->io.ctx, SCB_PIN_MOTOR_EN, true) && ok;
+    ok = c->io.write(c->io.ctx, SCB_PIN_X_STEP, false) && ok;
+    ok = c->io.write(c->io.ctx, SCB_PIN_Y_STEP, false) && ok;
+    c->motor.enabled=c->motor.moving=c->motor.referenced=false;
     ok = c->io.write(c->io.ctx, SCB_PIN_MAGNET, false) && ok;
     c->magnet = c->diagnostic_magnet_latched = false;
     return ok;
 }
 
-static ScbMotorResult motor_initialize(ScbCore *c, int64_t now) {
-    c->motor_config.cartesian_axes=true; /* Independent lead screws; runtime axis assignment. */
-    const ScbMotorPins pins = {.step = {SCB_PIN_X_STEP, SCB_PIN_Y_STEP},
-        .dir = {SCB_PIN_X_DIR, SCB_PIN_Y_DIR}, .enable = SCB_PIN_MOTOR_EN};
-    return scb_motor_init(&c->motor, (ScbMotorIo){c->io.ctx, c->io.write},
-                          pins, &c->motor_config, now);
+static ScbMotionResult motor_initialize(ScbCore *c, int64_t now) {
+    c->motion_last_tick=now;
+    if(!power_off(c)) return SCB_MOTION_GPIO;
+    memset(&c->motor,0,sizeof(c->motor));
+    c->motor.initialized=now>=0 && now<=INT64_MAX-SCB_MOVE_TIMEOUT_US && scb_position_config_valid(&c->motor_config);
+    return c->motor.initialized ? SCB_MOTION_OK:SCB_MOTION_CONFIG;
 }
 
 /* Stop actuators, invalidate position and report the failure. */
@@ -82,10 +85,9 @@ bool scb_core_init(ScbCore *c, ScbIo io, int64_t now) {
         !io.write(io.ctx, SCB_PIN_MAGNET, false) ||
         !io.write(io.ctx, SCB_PIN_X_STEP, false) ||
         !io.write(io.ctx, SCB_PIN_Y_STEP, false)) return false;
-    c->motor_config.poll_period_us = SCB_CONTROL_TICK_MS * 1000U;
     /* Missing calibration is expected, but initialization must still stop safely. */
-    ScbMotorResult motor_result = motor_initialize(c, now);
-    if (motor_result != SCB_MOTOR_OK && motor_result != SCB_MOTOR_CONFIG) return false;
+    ScbMotionResult motor_result = motor_initialize(c, now);
+    if (motor_result != SCB_MOTION_OK && motor_result != SCB_MOTION_CONFIG) return false;
     scb_led_grid_init(&c->leds);
     c->leds.first_row_is_rank_eight = SCB_LED_REVERSE_ROWS;
     c->leds.first_column_is_file_h = SCB_LED_REVERSE_COLUMNS;
@@ -309,8 +311,8 @@ static bool configure_motor(ScbCore *c, char **args, unsigned n, unsigned id, in
         c->pickup_us = (unsigned)v[0]; c->release_us = (unsigned)v[1]; field = 64;
     } else goto bad;
     c->calibration_fields |= field;
-    ScbMotorResult result = motor_initialize(c, now); /* Every edit disables and invalidates. */
-    if (result == SCB_MOTOR_GPIO) { scb_core_fault(c, "GPIO"); return true; }
+    ScbMotionResult result = motor_initialize(c, now); /* Every edit disables and invalidates. */
+    if (result == SCB_MOTION_GPIO) { scb_core_fault(c, "GPIO"); return true; }
     reply(c, "ACK", id, cmd); return true;
 bad:
     reply(c, "ERR", id, "INVALID_CALIBRATION"); return true;
@@ -322,17 +324,30 @@ static bool positioning_calibrated(const ScbCore *c) {
     const unsigned fields=SCB_MOTOR_CALIBRATION_FIELDS & ~64U; /* No pickup/release timing needed with magnet OFF. */
     return (c->calibration_fields & fields)==fields && c->motor.initialized;
 }
-static void start_motor_result(ScbCore *c, unsigned id, ScbMotorResult result, int64_t now) {
-    if (result != SCB_MOTOR_OK) {
-        if (result == SCB_MOTOR_GPIO || result == SCB_MOTOR_TIME || result == SCB_MOTOR_LIMIT) scb_core_fault(c, scb_motor_result_name(result));
-        reply(c, "ERR", id, scb_motor_result_name(result)); return;
+static void start_motor_result(ScbCore *c, unsigned id, ScbMotionResult result, int64_t now) {
+    if (result != SCB_MOTION_OK) {
+        if (result == SCB_MOTION_GPIO || result == SCB_MOTION_TIME || result == SCB_MOTION_LIMIT) scb_core_fault(c, scb_motion_result_name(result));
+        if(result==SCB_MOTION_PULSE_LIMIT) scb_core_fault(c,"LIMIT");
+        reply(c, "ERR", id, scb_motion_result_name(result)); return;
     }
-    c->move_id = id; c->move_started = now; c->moving = c->motor.moving;
+    c->move_id = id; c->move_started = now; c->moving = c->motor.total!=0;
     reply(c, "ACK", id, "MOTION");
     if (!c->moving) {
         if (!power_off(c)) { scb_core_fault(c, "GPIO"); return; }
         c->armed = false; reply(c, "DONE", id, "MOTION");
     }
+}
+/* 坐标层只准备步数，实际加减速和 DDA 全交给 Motor Test。 */
+static ScbMotionResult start_calibrated(ScbCore *c,uint32_t start,uint32_t maximum,uint32_t acceleration) {
+    if(!c->motor.total) return SCB_MOTION_OK;
+    if(!c->io.test_start || !c->io.test_state || !c->io.test_stop) return SCB_MOTION_CONFIG;
+    ScbTestPlan plan;
+    ScbMotionResult r=scb_position_plan(&c->motor,&c->motor_config,start,maximum,acceleration,c->magnet,&plan);
+    if(r!=SCB_MOTION_OK) return r;
+    for(unsigned i=0;i<2;++i) c->coordinated_start[i]=c->motor.position[i];
+    if(!c->io.test_start(c->io.ctx,&plan)) return SCB_MOTION_GPIO;
+    c->motor.moving=c->test_motion=c->tracked_motion=true;
+    return SCB_MOTION_OK;
 }
 
 /* Dispatch complete commands to status, sensing, LED, motion and stop handlers. */
@@ -377,7 +392,7 @@ static void command(ScbCore *c, char *line, int64_t now) {
         double x,y,old_x,old_y;long rates[3];
         if (!number(args[1],&x) || !number(args[2],&y) || strcmp(args[6],"CONFIRM")) goto bad_args;
         for(unsigned i=0;i<3;++i) if(!integer(args[i+3],1,i==2 ? 1000000 : 10000,&rates[i])) goto bad_args;
-        if (scb_motor_position(&c->motor,&old_x,&old_y)!=SCB_MOTOR_OK) { reply(c,"ERR",id,"REFERENCE_REQUIRED");return; }
+        if (scb_position_get(&c->motor,&c->motor_config,&old_x,&old_y)!=SCB_MOTION_OK) { reply(c,"ERR",id,"REFERENCE_REQUIRED");return; }
         double quantum=1/c->motor_config.steps_per_mm[0]+1/c->motor_config.steps_per_mm[1];
         /* Convex travel envelope plus the derived worst DDA quantization margin.
          * No ISR floating-point geometry or unbounded preflight pulse simulation. */
@@ -385,23 +400,11 @@ static void command(ScbCore *c, char *line, int64_t now) {
         for(unsigned i=0;i<4;++i) if(points[i]<c->motor_config.min_mm[i/2]+quantum || points[i]>c->motor_config.max_mm[i/2]-quantum) {
             scb_core_fault(c,"LIMIT");reply(c,"ERR",id,"QUANTIZATION_MARGIN");return;
         }
-        for(unsigned i=0;i<2;++i) c->coordinated_start[i]=c->motor.position[i];
-        ScbMotorResult r=scb_motor_move_to(&c->motor,x,y,now);
-        if(r!=SCB_MOTOR_OK) { start_motor_result(c,id,r,now);return; }
+        ScbMotionResult r=scb_position_target(&c->motor,&c->motor_config,x,y);
+        if(r!=SCB_MOTION_OK) { start_motor_result(c,id,r,now);return; }
         if(!c->motor.total) { reply(c,"ACK",id,cmd);reply(c,"DONE",id,"COORDINATED");return; }
-        double distance=hypot(x-old_x,y-old_y),density=c->motor.total/distance;
-        if(!isfinite(density) || distance<=0) { scb_core_fault(c,"MOTOR_PROFILE");return; }
-        double rate_limit=floor(c->motor_config.speed_mm_s*density);
-        double accel_limit=floor(c->motor_config.acceleration_mm_s2*density);
-        ScbTestPlan p={.coordinated=true,.magnet_hold=c->magnet,
-            .start=(uint32_t)rates[0],.maximum=(uint32_t)fmin(rates[1],rate_limit),
-            .acceleration=(uint32_t)fmin(rates[2],accel_limit)};
-        for(unsigned i=0;i<2;++i) {
-            int64_t delta=c->motor.target[i]-c->coordinated_start[i];
-            if(delta < -SCB_TEST_MAX_STEPS || delta>SCB_TEST_MAX_STEPS) { scb_core_fault(c,"LIMIT");reply(c,"ERR",id,"PULSE_LIMIT");return; }
-            p.steps[i]=(int32_t)delta;
-        }
-        if (!scb_test_valid(&p) || !c->io.test_start(c->io.ctx,&p)) {
+        r=start_calibrated(c,(uint32_t)rates[0],(uint32_t)rates[1],(uint32_t)rates[2]);
+        if(r!=SCB_MOTION_OK) {
             scb_core_fault(c,"MOTOR_PROFILE");reply(c,"ERR",id,"MOTOR_PROFILE");return;
         }
         c->test_motion=c->coordinated_motion=c->moving=true;
@@ -464,7 +467,7 @@ static void command(ScbCore *c, char *line, int64_t now) {
             reply(c,"ERR",id,"NOT_ARMED");return;
         }
         if (on && (c->diagnostic_deadline || c->transfer_deadline || c->motor.enabled ||
-                   (c->moving && (!c->test_motion || c->coordinated_motion)))) {
+                   (c->moving && (!c->test_motion || c->tracked_motion)))) {
             reply(c,"ERR",id,"BUSY");return;
         }
         if (!c->io.write(c->io.ctx,SCB_PIN_MAGNET,on)) { scb_core_fault(c,"GPIO");return; }
@@ -500,8 +503,8 @@ static void command(ScbCore *c, char *line, int64_t now) {
         if (c->moving || c->snapshot_pending) { reply(c, "ERR", id, "BUSY"); return; }
         if (!power_off(c)) { scb_core_fault(c, "GPIO"); reply(c, "ERR", id, "GPIO"); return; }
         c->armed = false;
-        ScbMotorResult reset = motor_initialize(c, now);
-        if (reset == SCB_MOTOR_GPIO) { scb_core_fault(c, "GPIO"); reply(c,"ERR",id,"GPIO"); return; }
+        ScbMotionResult reset = motor_initialize(c, now);
+        if (reset == SCB_MOTION_GPIO) { scb_core_fault(c, "GPIO"); reply(c,"ERR",id,"GPIO"); return; }
         c->fault[0] = '\0';
         reply(c, "ACK", id, cmd); return;
     }
@@ -594,10 +597,10 @@ static void command(ScbCore *c, char *line, int64_t now) {
     }
     if (!strcmp(cmd, "MOTOR_RESET") && n == 1) {
         if (c->armed || c->moving || c->magnet || c->snapshot_pending) { reply(c,"ERR",id,"BUSY"); return; }
-        c->motor_config = (ScbMotorConfig){.poll_period_us = SCB_CONTROL_TICK_MS * 1000U};
+        c->motor_config = (ScbMotionConfig){0};
         c->calibration_fields = c->microsteps = c->pickup_us = c->release_us = 0;
         memset(c->square_pitch,0,sizeof(c->square_pitch)); memset(c->square_offset,0,sizeof(c->square_offset));
-        if (motor_initialize(c,now) == SCB_MOTOR_GPIO) { scb_core_fault(c,"GPIO"); return; }
+        if (motor_initialize(c,now) == SCB_MOTION_GPIO) { scb_core_fault(c,"GPIO"); return; }
         reply(c,"ACK",id,cmd); return;
     }
     if (configure_motor(c, args, n, id, now)) return;
@@ -609,9 +612,9 @@ static void command(ScbCore *c, char *line, int64_t now) {
              c->motor.enabled, c->motor.moving, c->microsteps,test); return;
     }
     if (!strcmp(cmd, "MOTOR_POSITION") && n == 1) {
-        double x, y; ScbMotorResult r = scb_motor_position(&c->motor, &x, &y);
-        if (r == SCB_MOTOR_OK) emit(c, "STATUS %u x_mm=%.9g y_mm=%.9g estimated=1", id, x, y);
-        else reply(c, "ERR", id, scb_motor_result_name(r));
+        double x, y; ScbMotionResult r = scb_position_get(&c->motor,&c->motor_config, &x, &y);
+        if (r == SCB_MOTION_OK) emit(c, "STATUS %u x_mm=%.9g y_mm=%.9g estimated=1", id, x, y);
+        else reply(c, "ERR", id, scb_motion_result_name(r));
         return;
     }
     if (!strcmp(cmd, "MOTOR_ENABLE") && n == 2 && !strcmp(args[1], "CONFIRM")) {
@@ -619,35 +622,40 @@ static void command(ScbCore *c, char *line, int64_t now) {
         if (!positioning_calibrated(c)) { reply(c, "ERR", id, "CALIBRATION_REQUIRED"); return; }
         if (c->motor.enabled) { reply(c, "ERR", id, "BUSY"); return; }
         if (c->magnet) { reply(c, "ERR", id, "MAGNET_ACTIVE"); return; }
-        ScbMotorResult r = scb_motor_enable(&c->motor);
-        if (r == SCB_MOTOR_OK) c->motor_enabled_at = now;
-        else if (r == SCB_MOTOR_GPIO) scb_core_fault(c, "GPIO");
-        reply(c, r == SCB_MOTOR_OK ? "ACK" : "ERR", id, r == SCB_MOTOR_OK ? cmd : scb_motor_result_name(r)); return;
+        ScbMotionResult r = c->io.write(c->io.ctx,SCB_PIN_MOTOR_EN,false) ? SCB_MOTION_OK:SCB_MOTION_GPIO;
+        if(r==SCB_MOTION_OK) c->motor.enabled=true;
+        if (r == SCB_MOTION_OK) c->motor_enabled_at = now;
+        else if (r == SCB_MOTION_GPIO) scb_core_fault(c, "GPIO");
+        reply(c, r == SCB_MOTION_OK ? "ACK" : "ERR", id, r == SCB_MOTION_OK ? cmd : scb_motion_result_name(r)); return;
     }
     if (!strcmp(cmd, "MOTOR_REFERENCE") && n == 3) {
         double x, y;
         if (!number(args[1], &x) || !number(args[2], &y)) goto bad_args;
         if (!require_armed(c, id, now)) return;
         if (!positioning_calibrated(c) || !c->motor.enabled) { reply(c, "ERR", id, "ENABLE_AND_CALIBRATE_FIRST"); return; }
-        ScbMotorResult r = scb_motor_reference(&c->motor, x, y);
-        if (r == SCB_MOTOR_LIMIT) scb_core_fault(c, "LIMIT");
-        reply(c, r == SCB_MOTOR_OK ? "ACK" : "ERR", id, r == SCB_MOTOR_OK ? cmd : scb_motor_result_name(r)); return;
+        ScbMotionResult r = scb_position_reference(&c->motor,&c->motor_config, x, y);
+        if (r == SCB_MOTION_LIMIT) scb_core_fault(c, "LIMIT");
+        reply(c, r == SCB_MOTION_OK ? "ACK" : "ERR", id, r == SCB_MOTION_OK ? cmd : scb_motion_result_name(r)); return;
     }
     if ((!strcmp(cmd, "MOTOR_JOG") || !strcmp(cmd, "MOTOR_XY")) && n == 3) {
         if (!require_armed(c, id, now)) return;
         if (!positioning_calibrated(c)) { reply(c, "ERR", id, "CALIBRATION_REQUIRED"); return; }
         if (c->magnet) { reply(c, "ERR", id, "MAGNET_ACTIVE"); return; }
-        ScbMotorResult r;
+        ScbMotionResult r;
         if (!strcmp(cmd, "MOTOR_JOG")) {
             long steps;
             if ((strcmp(args[1], "A") && strcmp(args[1], "B")) ||
                 !integer(args[2], -SCB_MAX_JOG_STEPS, SCB_MAX_JOG_STEPS, &steps) || !steps) goto bad_args;
-            r = scb_motor_move_motors(&c->motor, !strcmp(args[1], "A") ? (int32_t)steps : 0,
-                                      !strcmp(args[1], "B") ? (int32_t)steps : 0, now);
+            r = scb_position_relative(&c->motor,&c->motor_config, !strcmp(args[1], "A") ? (int32_t)steps : 0,
+                                      !strcmp(args[1], "B") ? (int32_t)steps : 0);
         } else {
             double x, y;
             if (!number(args[1], &x) || !number(args[2], &y)) goto bad_args;
-            r = scb_motor_move_to(&c->motor, x, y, now);
+            r = scb_position_target(&c->motor,&c->motor_config,x,y);
+        }
+        if(r==SCB_MOTION_OK) {
+            // 普通定位也走同一个定时器；默认起速沿用 Motor Test 的 3000。
+            r=start_calibrated(c,0,10000,1000000);
         }
         start_motor_result(c, id, r, now); return;
     }
@@ -750,8 +758,12 @@ void scb_core_feed(ScbCore *c, const void *bytes, size_t len, int64_t now) {
     }
 }
 
-/* Cooperative single-owner Cartesian advancement; no delays or catch-up bursts. */
+/* GPTimer produces pulses; the control task only checks progress and safety. */
 static bool motion_watchdogs(ScbCore *c, int64_t now) {
+    if((c->armed || c->moving || c->magnet) && (now<c->motion_last_tick || now<0 || now>INT64_MAX-SCB_MOVE_TIMEOUT_US)) {
+        scb_core_fault(c,"CLOCK");return false;
+    }
+    c->motion_last_tick=now;
     if(c->diagnostic_deadline && now>=c->diagnostic_deadline) { scb_core_fault(c,"HOMING_TIMEOUT");return false; }
     if(c->transfer_deadline && now>=c->transfer_deadline) { scb_core_fault(c,"TRANSFER_TIMEOUT");return false; }
     if ((c->armed || c->moving || c->magnet) && now - c->last_ping >= SCB_LINK_TIMEOUT_US) {
@@ -775,29 +787,25 @@ static bool motion_watchdogs(ScbCore *c, int64_t now) {
 }
 static void motion_tick(ScbCore *c, int64_t now) {
     if (!motion_watchdogs(c, now) || !c->moving) return;
-    bool busy;
-    if (c->test_motion) {
-        ScbTestState s;
-        if (!c->io.test_state(c->io.ctx,&s) || s.failed) { scb_core_fault(c,"MOTOR_TIMER"); return; }
-        if(c->coordinated_motion) for(unsigned i=0;i<2;++i)
-            c->motor.position[i]=c->coordinated_start[i]+(c->motor.sign[i]>0 ? (int64_t)s.issued[i] : -(int64_t)s.issued[i]);
-        busy=s.busy[0] || s.busy[1];
-    } else {
-        ScbMotorResult result = scb_motor_tick(&c->motor, now);
-        if (result != SCB_MOTOR_OK) { scb_core_fault(c, scb_motor_result_name(result)); return; }
-        busy=c->motor.moving;
+    ScbTestState s;
+    if (!c->test_motion || !c->io.test_state || !c->io.test_state(c->io.ctx,&s) || s.failed) {
+        scb_core_fault(c,"MOTOR_TIMER"); return;
     }
+    if(c->tracked_motion) for(unsigned i=0;i<2;++i)
+        c->motor.position[i]=c->coordinated_start[i]+(c->motor.sign[i]>0 ? (int64_t)s.issued[i] : -(int64_t)s.issued[i]);
+    bool busy=s.busy[0] || s.busy[1];
     if (!busy) {
         if(c->coordinated_motion) {
-            c->motor.moving=false;c->moving=c->test_motion=c->coordinated_motion=false;
+            c->motor.moving=false;c->moving=c->test_motion=c->coordinated_motion=c->tracked_motion=false;
             c->motor_enabled_at=now; /* At most the existing 5 s idle hold. */
             reply(c,"DONE",c->move_id,"COORDINATED");return;
         }
         if(c->test_motion && c->diagnostic_magnet_latched && c->io.test_finish) {
-            if(!c->io.test_finish(c->io.ctx) || scb_motor_stop(&c->motor)!=SCB_MOTOR_OK) {
+            if(!c->io.test_finish(c->io.ctx)) {
                 scb_core_fault(c,"GPIO");return;
             }
             c->moving=c->test_motion=false;
+            c->motor.enabled=c->motor.moving=c->motor.referenced=false;
             c->ignore_frames=SCB_DEBOUNCE_SCANS+1;
             scb_move_tracker_initialize(&c->tracker);
             reply(c,"DONE",c->move_id,"MOTION");return;

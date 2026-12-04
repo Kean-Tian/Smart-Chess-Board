@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include "scb/sensor_matrix.h"
 #include "scb/led_grid.h"
-#include "scb/motor_control.h"
+#include "motion_position.h"
 #include "motor_test.h"
 
 #define SCB_LINE_CAPACITY 128U
@@ -53,16 +53,17 @@ typedef struct {
     bool diagnostic_magnet_latched; /* Explicit manual ON; link/fault shutdown still applies. */
     unsigned diagnostic_boot, diagnostic_generation;
     int64_t diagnostic_deadline;
-    bool test_motion; /* Exclusive timer owner; normal polled motion is suspended. */
+    bool test_motion; /* All step pulses use the shared GPTimer engine. */
+    bool tracked_motion; /* Calibrated move: update Cartesian position from issued pulses. */
     bool coordinated_motion;
     int64_t coordinated_start[2],transfer_deadline;
     int64_t magnet_pulse_until;
-    ScbMotor motor; /* Calibrated owner; test_motion exclusively selects GPTimer instead. */
-    ScbMotorConfig motor_config;
+    ScbMotionPosition motor; /* Position metadata only; never generates pulses. */
+    ScbMotionConfig motor_config;
     unsigned calibration_fields, microsteps;
     double square_pitch[2], square_offset[2]; /* Raw MCU square frame -> mechanical mm. */
     unsigned pickup_us, release_us; /* Explicit measurements; no mechanical defaults. */
-    int64_t motor_enabled_at;
+    int64_t motor_enabled_at, motion_last_tick;
     char fault[20]; /* Latched until an explicit safe CLEAR_FAULT command. */
     bool snapshot_pending;
     unsigned snapshot_id, snapshot_after;
