@@ -406,11 +406,21 @@ class MotorDiagnostics:
             if target is None:
                 raise ValueError('Disconnected: physical output state is unknown')
             target.request('STOP', timeout=.6)
-            if self.run_future:
-                try: self.run_future.result(timeout=1)
+            # 等已排队的读写退出，再次 STOP，防止迟到的 ON 覆盖退出。
+            pending = [self.run_future, self.job[1] if self.job else None,
+                       self.magnet_job[1] if self.magnet_job else None]
+            for future in pending:
+                if future is None:
+                    continue
+                try:
+                    future.result(timeout=1)
                 except Exception:
-                    if not self.run_future.done(): raise ValueError('Diagnostic worker still pending; ownership retained')
+                    if not future.done():
+                        raise ValueError('Diagnostic worker still pending; ownership retained')
+            target.request('STOP', timeout=.6)
             stopped_status(target)
+            if self.closing:
+                self.inspect(target)  # Both drivers and diagnostic pulse engine must be idle.
             self.magnet_active=False
             if self.home.reference is not None: self.home.read(target)
             return self.inspect(target) if self.simple_session and not self.closing else None

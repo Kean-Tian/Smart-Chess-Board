@@ -1,7 +1,7 @@
 // 按住移动，松开或失焦就停。
 static void button_value(lv_obj_t *, const char *);
 /* Read-only framework; no UI control can enable unverified actuators. */
-static lv_obj_t *motor_summary, *motor_message, *motor_stop;
+static lv_obj_t *motor_summary, *motor_stop;
 static bool motor_held;
 static int motor_mode; /* Advanced and directional hold */
 static unsigned motor_speed=10000;
@@ -183,6 +183,7 @@ static void motor_form_action(bool confirm) {
 static const char *motor_read_block_reason(void) {
     if(!service_online()) return "Service disconnected: status unknown; this page remains viewable.";
     if(!state_flag("$.board_connected")) return "Board disconnected: motor/magnet states unknown. Choose a USB port and tap Connect board.";
+    if(state_flag("$.setup_session")) return "Finish or leave New Game Setup before Motor Test.";
     if(state_flag("$.active") || state_flag("$.paused")) return "Active or paused game: view only. End the game before acquiring motor diagnostics.";
     if(state_flag("$.motion_busy") || state_flag("$.motion_active")) return "Movement in progress: no new motor diagnostic session or configuration read.";
     if(state_flag("$.led_diagnostics.owned")) return "LED diagnostics owns the hardware: exit it before reading motor configuration.";
@@ -197,7 +198,6 @@ static const char *motor_read_block_reason(void) {
     return NULL;
 }
 
-static uint32_t motor_setup_at;
 // 分派电机和电磁铁操作。
 static void motor_simple_run(int op) {
     if(op==16 || op==17) {
@@ -243,6 +243,14 @@ static void motor_test_page(void) {
 }
 // 刷新状态，失联或故障就停。
 static void refresh_motor_test(void) {
+    if(current == UI_BOARD_TEST) {
+        bool blocked = state_flag("$.active") || state_flag("$.paused") || state_flag("$.setup_session");
+        for(unsigned i=0;i<hit_count;i++)
+            if(hits[i].action == A_MOTOR_OPEN) disable(hits[i].obj, blocked);
+        label_value(motor_message, blocked ? "Motor Test unavailable: end the active or paused game, or leave New Game Setup first." :
+                    "Sensor Test keeps its existing mapping and live occupancy view.\n\nLED diagnostics require an idle board and no active or paused game.");
+        return;
+    }
     if(current!=UI_MOTOR_TEST) return;
     bool connected=service_online() && state_flag("$.board_connected");
     char fault[128],phase[32],message[512];
@@ -250,12 +258,6 @@ static void refresh_motor_test(void) {
     ui_json_text(&bridge,bridge.state,"$.motor_diagnostics.phase",phase,sizeof(phase));
     ui_json_text(&bridge,bridge.state,"$.motor_diagnostics.message",message,sizeof(message));
     bool ready=state_flag("$.motor_diagnostics.confirmation_available");
-    if(connected && !fault[0] && !motor_held &&
-       (!state_flag("$.motor_diagnostics.owned") || (!state_flag("$.motor_diagnostics.authorized") &&
-        (!strcmp(phase,"idle") || (!strcmp(phase,"error") && state_flag("$.motor_diagnostics.safe_acknowledged"))))) &&
-       lv_tick_elaps(motor_setup_at)>500) {
-        motor_setup_at=lv_tick_get(); command("{\"cmd\":\"motor_diag_setup\"}");
-    }
     if(motor_mode) {
         char status[96],duration[32],summary[256];
         ui_json_text(&bridge,bridge.state,"$.motor_diagnostics.homing_status",status,sizeof(status));
@@ -269,6 +271,15 @@ static void refresh_motor_test(void) {
     char service_error[512];
     ui_json_text(&bridge,bridge.state,"$.error",service_error,sizeof(service_error));
     if(!ready && service_error[0]) snprintf(message,sizeof(message),"%s",service_error);
+    if(!ready && !message[0]) {
+        char reason[256];
+        if(ui_json_text(&bridge,bridge.state,"$.motor_test_blocked_reason",reason,sizeof(reason)) && reason[0])
+            snprintf(message,sizeof(message),"%s",reason);
+        else {
+            const char *blocked = motor_read_block_reason();
+            if(blocked) snprintf(message,sizeof(message),"%s",blocked);
+        }
+    }
     label_value(motor_message,fault[0] ? fault : !strcmp(phase,"running") ? "Moving / diagnostic active" : ready ? "Ready" : message);
     for(unsigned i=0;i<hit_count;i++) {
         if(!strcmp(hits[i].id,"magnet-toggle")) {

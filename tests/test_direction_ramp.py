@@ -51,7 +51,7 @@ class DirectionTests(unittest.TestCase):
         core=SimpleNamespace(notice='',motor_diagnostics=diagnostic,
                              session=SimpleNamespace(active=False,paused=False,motion_active=False),
                              motion_job=None,stop_job=None,led_diagnostics=SimpleNamespace(owned=False),
-                             fault='',link=link,job=Future())
+                             fault='',link=link,job=Future(),setup_session=False,setup_page=False,led_job=None,setup_leds=SimpleNamespace(owned=False))
         UiCore.handle_motor_diagnostic(core,dict(cmd='motor_diag_setup'))
         diagnostic.update(link)
         self.assertTrue(diagnostic.state()['confirmation_available'])

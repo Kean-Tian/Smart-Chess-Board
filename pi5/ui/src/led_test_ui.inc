@@ -20,7 +20,7 @@ static void board_test_menu(void) {
     button(root(), "Sensor Test", 32, 300, 656, 104, true, "sensor-test", A_NAV, UI_DIAGNOSTICS, "diagnostics");
     button(root(), "LED Test", 32, 440, 656, 104, false, "led-test", A_NAV, UI_LED_TEST, "led-test");
     button(root(), "Motor & Magnet Test", 32, 580, 656, 104, false, "motor-test", A_MOTOR_OPEN, 0, "motor-test");
-    text(root(), "Sensor Test keeps its existing mapping and live occupancy view.\n\nLED diagnostics require an idle board and no active or paused game.", 32, 740, 656, 28, MUTED);
+    motor_message = text(root(), "Sensor Test keeps its existing mapping and live occupancy view.\n\nLED diagnostics require an idle board and no active or paused game.", 32, 740, 656, 28, MUTED);
 }
 // 显示三个灯光测试入口。
 static void led_test_menu(void) {

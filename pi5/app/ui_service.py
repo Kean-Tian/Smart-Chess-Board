@@ -88,6 +88,9 @@ class UiCore:
         self.led_context = None
         self.setup_leds = SetupLeds()
         self.setup_page = False
+        self.setup_session = False
+        self.motor_page = False
+        self.motor_entry_error = ""
         self.setup_led_reason = "Open Set up the board"
         self.setup_pending = False
         self.automatic_motion = (os.environ.get("SCB_AUTOMATIC_MOTION") == "1"
@@ -172,6 +175,8 @@ class UiCore:
                         self.setup_leds.failed()
         if self.setup_leds is not None:
             self.refresh_setup_feedback()
+        if self.motor_diagnostics.owned:
+            return  # Motor Test owns the hardware until verified shutdown.
         if self.led_diagnostics.owned:
             return  # Drain previous normal feedback, but never compete with diagnostic ownership.
         if self.setup_leds is not None and self.setup_leds.owned:
@@ -182,6 +187,8 @@ class UiCore:
                 self.setup_pending = True
                 self.led_job = self.led_io.submit(lambda: link.request(command, timeout=0.4))
             return  # Cleanup precedes newer gameplay; no stale setup queue remains.
+        if self.motor_page:
+            return  # Entry drains setup cleanup, then acquires diagnostics.
         desired = game_led_frame(self.session)
         if self.link and not self.led_job and desired != self.led_sent and not self.fault:
             link = self.link
@@ -225,6 +232,20 @@ class UiCore:
     def handle(self, request):
         # 接收 UI 的 JSON 命令，分发给棋盘连接或游戏状态模块。
         cmd = request.get("cmd")
+        if cmd == "setup_session":
+            enabled = request.get("enabled")
+            if not isinstance(enabled, bool):
+                raise ValueError("Setup session visibility must be true or false")
+            if enabled and (self.motor_page or self.motor_diagnostics.owned):
+                raise ValueError("Wait for Motor Test safe shutdown before New Game Setup")
+            self.setup_session = enabled
+            if not enabled:
+                self.setup_page = False
+                self.check_after = None
+                if not self.session.active and not self.session.paused:
+                    self.session.ready = self.session.verified = False
+                self.refresh_setup_feedback()
+            return None
         if cmd == "sensor_evidence":
             if not isinstance(request.get("enabled"), bool):
                 raise ValueError("Sensor evidence visibility must be true or false")
@@ -233,12 +254,14 @@ class UiCore:
         if cmd == "setup_leds":
             if not isinstance(request.get("enabled"), bool):
                 raise ValueError("Setup page visibility must be true or false")
+            if request["enabled"] and (self.motor_page or self.motor_diagnostics.owned):
+                raise ValueError("Wait for Motor Test safe shutdown before setup LEDs")
             self.setup_page = request["enabled"]
             self.refresh_setup_feedback()
             return None
         if isinstance(cmd, str) and cmd.startswith("motor_diag_"):
             return self.handle_motor_diagnostic(request)
-        if self.motor_diagnostics.owned and cmd in {"prepare", "start", "resume", "execute_computer", "commit", "confirm_computer"}:
+        if (self.motor_page or self.motor_diagnostics.owned) and cmd in {"prepare", "check", "start", "resume", "game_reference", "execute_computer", "commit", "confirm_computer"}:
             raise ValueError("Exit Motor & Magnet Test and verify STOP before gameplay")
         if isinstance(cmd, str) and cmd.startswith("led_diag_"):
             return self.handle_led_diagnostic(request)
@@ -265,6 +288,9 @@ class UiCore:
             except (ValueError, RuntimeError) as exc:
                 return dict(type="position", valid=False, revision=request.get("revision"), requested_fen=request.get("fen"), error=str(exc))
         if cmd == "position_edit":
+            if self.motor_page or self.motor_diagnostics.owned:
+                raise ValueError("Exit Motor Test before editing New Game Setup")
+            self.setup_session = True
             if self.session.active or self.session.paused:
                 raise ValueError("End the current game before changing the starting position")
             self.session.ready = self.session.verified = False
@@ -313,6 +339,7 @@ class UiCore:
                                  guidance_white=request.get("guidance_white"), guidance_black=request.get("guidance_black"),
                                  guidance_human=request.get("guidance_human"),
                                  automated_movement=request.get("automated_movement", False))
+            self.setup_session = True
             self.movement_stage=''
             self.auto_confirmed=False
             self.setup_page = False  # Native page entry opts in after successful preparation.
@@ -383,6 +410,7 @@ class UiCore:
             if self.fault:
                 raise ValueError("Resolve the board fault and use Reset fault before starting")
             self.session.start(request.get("verified"))
+            self.setup_session = self.setup_page = False
         # 先停运动，再暂停并保存时间。
         elif cmd == "pause":
             if self.session.motion_active or self.game_hold_until or self.motion_job:
@@ -487,17 +515,59 @@ class UiCore:
             raise ValueError("Unknown UI command")
         return None
 
+    def motor_entry_reason(self):
+        if self.session.active or self.session.paused:
+            return "End the active or paused game before Motor Test"
+        if self.setup_session or self.setup_page:
+            return "Finish or leave New Game Setup before Motor Test"
+        if self.motion_job or self.session.motion_active or self.stop_job:
+            return "Wait for movement and STOP verification to finish"
+        if self.led_diagnostics.owned:
+            return "Exit LED Test before Motor Test"
+        if self.fault:
+            return "Resolve the board fault first: " + self.fault
+        if self.link is None:
+            return "Board disconnected: connect the USB controller first"
+        if self.led_job or self.setup_leds.owned:
+            return "Waiting for setup LED cleanup acknowledgement"
+        return ""
+
+    def advance_motor_entry(self):
+        if not self.motor_page or self.motor_diagnostics.owned:
+            return
+        self.motor_entry_error = self.motor_entry_reason()
+        if not self.motor_entry_error:
+            self.motor_diagnostics.simple_session = True
+            self.motor_diagnostics.enter(self.link)
+
     # 处理电机请求，保留安全检查。
     def handle_motor_diagnostic(self, request):
         self.notice = ""
         cmd = request.get("cmd")
         diagnostic = self.motor_diagnostics
         if cmd in {"motor_diag_stop", "motor_diag_exit"}:
+            if cmd == "motor_diag_exit":
+                self.motor_page = False
+                self.motor_entry_error = ""
             diagnostic.stop(self.link, exit_mode=cmd == "motor_diag_exit")
+            return None
+        if cmd in {"motor_diag_enter", "motor_diag_setup"}:
+            reason = UiCore.motor_entry_reason(self)
+            if reason and (self.session.active or self.session.paused or self.setup_session or self.setup_page
+                           or self.motion_job or self.session.motion_active or self.stop_job or self.led_diagnostics.owned):
+                self.motor_entry_error = reason
+                raise ValueError(reason)
+            self.motor_page = True
+            self.motor_entry_error = reason
+            diagnostic.simple_session = True
+            if diagnostic.owned and diagnostic.closing:
+                raise ValueError("Wait for Motor Test safe shutdown")
+            if not diagnostic.owned and not reason:
+                diagnostic.enter(self.link)
             return None
         if cmd=="motor_diag_magnet" and request.get("on") is False:
             diagnostic.set_magnet(False);return None
-        if (self.session.active or self.session.paused or self.motion_job or self.session.motion_active
+        if (self.session.active or self.session.paused or self.setup_session or self.setup_page or self.motion_job or self.session.motion_active
                 or self.stop_job or self.led_diagnostics.owned or self.fault):
             raise ValueError("Motor diagnostics require no game, motion, LED ownership or unresolved fault")
         if not self.link:
@@ -507,16 +577,6 @@ class UiCore:
                 diagnostic.simple_session=True
                 diagnostic.enter(self.link)
             diagnostic.set_magnet(request.get("on"))
-        elif cmd == "motor_diag_setup":
-            # Read-only readiness shares the I/O queue; normal polling need not block entry.
-            diagnostic.simple_session=True
-            if not diagnostic.owned: diagnostic.enter(self.link)
-            elif diagnostic.phase=='idle': diagnostic.authorize(True)
-            elif diagnostic.phase=='error': diagnostic.refresh()
-        elif cmd == "motor_diag_enter":
-            if self.job:
-                raise ValueError("Wait for board I/O to finish")
-            diagnostic.enter(self.link)
         elif cmd == "motor_diag_authorize":
             diagnostic.authorize(request.get("enabled"))
         elif cmd == "motor_diag_refresh":
@@ -666,7 +726,11 @@ class UiCore:
                     fault = result["status"].get("fault", "NONE")
                     if fault != "NONE":
                         self.latch_fault(fault)
-                    if not result.get("owned_motion") and not result.get("owned_manual_magnet") and not self.session.motion_active and not self.game_hold_until and any(result["status"].get(key) == "1" for key in ("armed", "moving", "magnet")):
+                    diagnostic = self.motor_diagnostics
+                    owned_now = (diagnostic.owned and diagnostic.link is self.link and
+                                 (diagnostic.phase in ('running', 'stopping') or diagnostic.holding or diagnostic.stop_job is not None))
+                    manual_now = diagnostic.link is self.link and diagnostic.owns_manual_magnet(result["status"])
+                    if not result.get("owned_motion") and not result.get("owned_manual_magnet") and not owned_now and not manual_now and not self.session.motion_active and not self.game_hold_until and any(result["status"].get(key) == "1" for key in ("armed", "moving", "magnet")):
                         self.latch_fault("Unexpected active actuators")
                         self.submit("stop", lambda: self.link.request("STOP", timeout=0.6))
                 elif kind in {"reset_fault", "resume"}:
@@ -676,16 +740,23 @@ class UiCore:
                         raise ValueError("Restore the accepted board position before reset or resume")
                     if kind == "reset_fault":
                         self.fault = ""
+                        diagnostic = self.motor_diagnostics
+                        if self.motor_page and diagnostic.owned and diagnostic.phase == 'error' and diagnostic.safe_acknowledged:
+                            diagnostic.refresh()
                         self.setup_leds.retry_clear()
                         self.led_sent = None
                         self.session.message = "Fault reset verified; outputs are off. Press Resume to continue."
                     else:
                         self.session.resume()
             except Exception as exc:
-                self.notice = f"Board communication failed: {exc}"
-                self.latch_fault(str(exc))
+                transport_lost = (isinstance(exc, (OSError, TimeoutError)) or
+                                  (self.link is not None and self.link._failure is not None) or
+                                  (isinstance(exc, DeviceError) and str(exc) == "DISCONNECTED"))
+                self.notice = f"Board {'communication failed' if transport_lost else 'not ready'}: {exc}"
+                if not (kind == "poll" and isinstance(exc, DeviceError) and str(exc) in {"BUSY", "NOT_READY"}):
+                    self.latch_fault(str(exc))
                 self.check_after = None
-                if self.link and kind not in {"reset_fault", "resume"}:
+                if self.link and transport_lost and kind not in {"reset_fault", "resume"}:
                     old, self.link = self.link, None
                     try:
                         old.close()
@@ -821,7 +892,16 @@ class UiCore:
             or self.session.motion_active))
         self.feedback_update()
         self.led_diagnostics.update(self.link, normal_busy=self.led_job is not None)
+        self.advance_motor_entry()
+        was_motor_owned = self.motor_diagnostics.owned
         self.motor_diagnostics.update(self.link)
+        if was_motor_owned and not self.motor_diagnostics.owned:
+            # 同一 USB 连接继续用；退出后丢弃旧灯光缓存。
+            self.led_sent = None
+            self.board_status = {}
+            self.last_poll = -10.0
+            self.setup_leds.release_to_diagnostic()
+
 
     def state(self):
         # 诊断页面复用同一串口，不另开连接，也不会驱动电机或修改局面。
@@ -846,7 +926,12 @@ class UiCore:
                       "automated_movement_status": self.movement_status(readiness),
                       "motion_setting_locked": self.session.motion_active or self.motion_job is not None or
                                                bool(self.stop_job and not self.stop_job.done())})
+        state["motor_page"] = self.motor_page
+        state["setup_session"] = self.setup_session
+        state["motor_test_blocked_reason"] = self.motor_entry_reason()
         state["motor_diagnostics"] = self.motor_diagnostics.state()
+        if self.motor_entry_error and not self.motor_diagnostics.owned:
+            state["motor_diagnostics"]["message"] = self.motor_entry_error
         state["led_diagnostics"] = self.led_diagnostics.state()
         state["position_presets"] = PRESETS
         expected = None
@@ -878,6 +963,7 @@ class UiCore:
 
     # 断连后清理连接，保留未解决故障。
     def controller_lost(self):
+        self.motor_page = self.setup_session = False
         self.setup_page = False
         self.refresh_setup_feedback()
         self.motor_diagnostics.stop(self.link, exit_mode=True)

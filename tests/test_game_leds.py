@@ -98,7 +98,7 @@ class LedTests(unittest.TestCase):
                 self.commands.append(c);return Frame('ACK',1,c)
         link=Link()
         core=SimpleNamespace(led_job=None,setup_pending=False,setup_leds=None,
-                             led_diagnostics=SimpleNamespace(owned=False),session=s,
+                             led_diagnostics=SimpleNamespace(owned=False),motor_diagnostics=SimpleNamespace(owned=False),motor_page=False,session=s,
                              link=link,led_sent=None,fault='',led_io=ImmediateExecutor())
         s.feedback_command='MARK a1 a2 LEGAL'
         UiCore.feedback_update(core);UiCore.feedback_update(core)

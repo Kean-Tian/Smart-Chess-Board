@@ -70,7 +70,8 @@ static lv_obj_t *port_dropdown;
 static lv_obj_t *review_count, *review_move, *review_previous, *review_next, *continue_button;
 static lv_obj_t *piece_images[64], *sensor_tiles[64], *custom_tiles[64], *setup_tiles[64];
 static uint64_t setup_expected;
-static uint32_t setup_led_sync_at;
+static uint32_t setup_led_sync_at, motor_page_sync_at;
+static lv_obj_t *motor_message;
 static lv_obj_t *coaching_buttons[2], *coaching_text, *coaching_retry;
 static lv_obj_t *guidance_buttons[3], *scan_button, *sensor_detail, *sensor_timing, *computer_confirm;
 static lv_obj_t *additional_action_label, *sensor_evidence_label;
@@ -1347,10 +1348,7 @@ static void click(lv_event_t *event) {
             motor_mode=(int)hit.value; scb_ui_show(UI_MOTOR_TEST); break;
         case A_MOTOR_SPEED: scb_ui_release_jog(); motor_prompt(15); break;
         case A_MOTOR_OPEN:
-            /* Navigation never grants diagnostic ownership or actuation rights. */
             motor_mode=0;
-            if(!state_flag("$.motor_diagnostics.owned") && !motor_read_block_reason())
-                command("{\"cmd\":\"motor_diag_enter\"}");
             scb_ui_show(UI_MOTOR_TEST);
             break;
         case A_MOTOR_STOP:
@@ -1430,14 +1428,21 @@ static void click(lv_event_t *event) {
             disable(review_previous, true); disable(review_next, true); break;
     }
 }
+static bool new_game_screen(UiScreen screen) {
+    return screen == UI_SETUP || (screen == UI_BOARD_SETUP && !config.reconnecting) ||
+           screen == UI_CUSTOM_EDITOR || screen == UI_POSITION_PRESETS || screen == UI_FEN_IMPORT ||
+           screen == UI_REQUIRED_PIECES ||
+           ((screen == UI_PROFILES || screen == UI_PLAYER_EDITOR) && config.pick_side >= 0);
+}
 void scb_ui_show(UiScreen screen) {
     /* 页面编号相当于路由，决定调用哪个页面创建函数。 */
+    if(screen == UI_MOTOR_TEST && current != screen &&
+       (state_flag("$.active") || state_flag("$.paused") || state_flag("$.setup_session") || new_game_screen(current))) return;
     if(current==UI_MOTOR_TEST) scb_ui_release_jog();
     if(current == UI_MOTOR_TEST && screen != current) {
-        if(motor_pending_screen < 0 && state_flag("$.motor_diagnostics.owned"))
+        if(motor_pending_screen < 0)
             command("{\"cmd\":\"motor_diag_exit\"}");
-        char phase[24]; ui_json_text(&bridge, bridge.state, "$.motor_diagnostics.phase", phase, sizeof(phase));
-        if(state_flag("$.motor_diagnostics.owned") && service_online() && strcmp(phase,"error")) {
+        if(state_flag("$.motor_diagnostics.owned") && service_online()) {
             motor_pending_screen = (int)screen;
             return;
         }
@@ -1455,6 +1460,10 @@ void scb_ui_show(UiScreen screen) {
     }
     if(current == UI_DIAGNOSTICS || screen == UI_DIAGNOSTICS)
         command("{\"cmd\":\"sensor_evidence\",\"enabled\":%s}", screen == UI_DIAGNOSTICS ? "true" : "false");
+    if(new_game_screen(screen) != new_game_screen(current))
+        command("{\"cmd\":\"setup_session\",\"enabled\":%s}", new_game_screen(screen) ? "true" : "false");
+    if(screen == UI_MOTOR_TEST && current != screen)
+        command("{\"cmd\":\"motor_diag_setup\"}");
     bool entering_presets=screen==UI_POSITION_PRESETS && current!=screen;
     /* Page visibility only: backend still gates on the prepared FEN, fresh
      * occupancy, idle hardware and absence of a started/paused game. */
@@ -1553,6 +1562,16 @@ void scb_ui_tick(void) {
             command("{\"cmd\":\"setup_leds\",\"enabled\":%s}",desired ? "true" : "false");
         }
     }
+    if(service_online() && new_game_screen(current) != state_flag("$.setup_session") &&
+       lv_tick_elaps(setup_led_sync_at)>=500) {
+        setup_led_sync_at=lv_tick_get();
+        command("{\"cmd\":\"setup_session\",\"enabled\":%s}",new_game_screen(current) ? "true" : "false");
+    }
+    if(current==UI_MOTOR_TEST && motor_pending_screen<0 && service_online() &&
+       !state_flag("$.motor_page") && lv_tick_elaps(motor_page_sync_at)>=500) {
+        motor_page_sync_at=lv_tick_get();
+        command("{\"cmd\":\"motor_diag_setup\"}");
+    }
     if(last_changes & SCB_BRIDGE_POSITION) position_reply();
     if(last_changes & SCB_BRIDGE_PRESETS) preset_reply();
     if(position.preset_pending && !service_online()) {
@@ -1561,8 +1580,7 @@ void scb_ui_tick(void) {
         label_value(position.preset_error,"Connection lost. Changes may have been saved. Cancel and reopen My Presets before retrying.");
     }
     if(motor_pending_screen >= 0) {
-        char phase[24]; ui_json_text(&bridge, bridge.state, "$.motor_diagnostics.phase", phase, sizeof(phase));
-        if(!state_flag("$.motor_diagnostics.owned") || !service_online() || !strcmp(phase,"error")) {
+        if(!state_flag("$.motor_diagnostics.owned") || !service_online()) {
             UiScreen target=(UiScreen)motor_pending_screen; motor_pending_screen=-1;
             scb_ui_show(target);
         }
